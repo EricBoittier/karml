@@ -141,3 +141,67 @@ def metrics(mol, d, E_pred, F_pred, mono_E_pred=None, mono_E_ref=None, fa=None, 
             liq[k] = float(sum(ww * v for v, ww in zip(vals, w) if ww > 0) / w.sum())
     out["liquid_weighted"] = liq
     return out
+
+
+# ---- rotated evaluation (opt-in: --rot K) ------------------------------------------------------------------------
+# Every structure is rotated independently: row i of copy k gets the fixed matrix of
+# karml.utils.rotations.fixed_rotations(n, k, seed)[i] (seed 12345), the same on every call. Energies are labels of
+# invariant quantities and stay unchanged; forces (and F_int) are compared in the rotated frame, i.e. the error
+# vector of atom a in row i is M_i (F_pred - F_ref). Fragments are rotated independently of their dimer, which is
+# fine for E_int (E invariant); F_int is formed from back-rotated forces (M^T F) in the original frame first and its
+# error then rotated with the dimer's M_i.  Component MAEs are not rotation invariant (|M e|_1 != |e|_1), so for a
+# perfectly equivariant model rotated and unrotated F MAE differ at the percent level when errors are anisotropic in
+# the data frame; RMSEs and energies must agree to float32 noise. "pred_delta" checks the model directly.
+ROT_SEED = 12345
+
+
+def rot_predict(predict_fn, R, Z, N, K, seed=ROT_SEED, **kw):
+    """K fixed-seed rotated copies of (R, Z, N) in one predict call.
+    Returns rots (K, n, 3, 3), E (K, n), F_rot (K, n, pad, 3) in the rotated frame."""
+    from karml.utils.rotations import fixed_rotations
+
+    R = np.asarray(R, float); n = len(R)
+    rots = np.stack([fixed_rotations(n, k, seed) for k in range(int(K))])
+    Rr = np.einsum("knij,naj->knai", rots, R).reshape(K * n, *R.shape[1:])
+    E, F = predict_fn(Rr, np.tile(np.asarray(Z), (K, 1)), np.tile(np.asarray(N), K), **kw)
+    return rots, np.asarray(E).reshape(K, n), np.asarray(F).reshape(K, n, *R.shape[1:])
+
+
+def back_rotate(rots, F):
+    """M^T F per row: (K, n, 3, 3), (K, n, A, 3) -> forces in the original frame."""
+    return np.einsum("knji,knaj->knai", rots, F)
+
+
+def pred_delta(E0, F0, rots, Er, Fr, N=None):
+    """Prediction-level invariance check (kcal/mol, kcal/mol/A): max/mean |E_k - E_0| and |M^T F_k - F_0| over rows,
+    real atoms and copies, plus the per-row max over copies (for locating outliers)."""
+    dE = np.abs(Er - np.asarray(E0)[None]) * KCAL
+    dF = np.abs(back_rotate(rots, Fr) - np.asarray(F0)[None]) * KCAL
+    if N is not None:
+        real = np.arange(dF.shape[2])[None, :] < np.asarray(N)[:, None]
+        dF = dF * real[None, :, :, None]
+    return dict(E_absmax=float(dE.max()), E_absmean=float(dE.mean()), F_absmax=float(dF.max()),
+                F_absmean=float(dF.mean()), worst_E_rows=[int(i) for i in np.argsort(-dE.max(0))[:5]])
+
+
+def summarize_copies(copies, base=None):
+    """Nested metric dicts of K copies -> {"mean": ..., "max": ...} (same nesting, numeric leaves only) and, if the
+    unrotated dict is given, "max_abs_delta" = max over copies of |copy - unrotated| per leaf."""
+    def walk(xs, op):
+        x0 = xs[0]
+        if isinstance(x0, dict):
+            return {k: walk([x.get(k) for x in xs], op) for k in x0 if all(isinstance(x, dict) and k in x for x in xs)}
+        if isinstance(x0, (int, float, np.floating, np.integer)) and not isinstance(x0, bool) and all(x is not None for x in xs):
+            return op(np.asarray(xs, float))
+        return None
+
+    def prune(d):
+        if isinstance(d, dict):
+            d = {k: prune(v) for k, v in d.items()}
+            return {k: v for k, v in d.items() if v is not None and v != {}}
+        return d
+
+    out = {"mean": prune(walk(copies, lambda a: float(a.mean()))), "max": prune(walk(copies, lambda a: float(a.max())))}
+    if base is not None:
+        out["max_abs_delta"] = prune(walk([base] + list(copies), lambda a: float(np.abs(a[1:] - a[0]).max())))
+    return out

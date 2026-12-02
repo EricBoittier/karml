@@ -836,6 +836,16 @@ See examples/hybrid_mm_charges/ for hybrid-mm + mm_charge_mode (fixed/latent/fix
         help="Apply random rotation augmentation to inputs",
     )
     parser.add_argument(
+        "--valid-rot-augment",
+        "--valid_rot_augment",
+        type=int,
+        default=0,
+        dest="valid_rot_augment",
+        help="Rotated validation (opt-in): evaluate K fixed-seed randomly rotated copies of every validation "
+        "structure (R, F, D, Q rotated; same rotations at every evaluation), log mean and max over copies next to "
+        "the unrotated values and select the best model on the rotated mean. 0 = off (default).",
+    )
+    parser.add_argument(
         "--rot-perturbation",
         "--rot_perturbation",
         type=float,
@@ -1714,6 +1724,7 @@ def main_loop(args):
             init_params=init_params,
             rot_augment=args.rot_augment,
             rot_perturbation=args.rot_perturbation,
+            **({"valid_rot_augment": int(args.valid_rot_augment)} if int(getattr(args, "valid_rot_augment", 0) or 0) > 0 else {}),
             save_every_epoch=args.save_every_epoch,
             profile_epoch_timing=args.profile_epoch_timing,
             teacher_params=teacher_params if args.distill else None,
