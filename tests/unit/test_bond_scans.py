@@ -259,3 +259,34 @@ def test_cli_bond_scan_geometry_only(tmp_path):
     d = np.load(tmp_path / "o" / "scans.npz")
     assert d["R"].shape[1] == 10 and len(np.unique(d["scan_id"])) == 5  # 2 bonds + 3 bends
     assert sample.build_parser().parse_args(["pimd-beads", "--geometry", "x.xyz", "--out", "o"]).beads == 16
+
+
+def test_training_ranges_use_reference_topology(tmp_path):
+    """A C-Cl stretched past the 1.3 x r_cov cutoff still counts; intermolecular contacts do not."""
+    Z, R = _dcm_c2v()
+    R_str, _ = bs.stretch(R, 0, 3, [3], 2.6)
+    other = R + np.array([0, 0, 3.2])  # second monomer of a dimer, H...Cl contact ~1.5 A would not matter
+    Rd = np.concatenate([R, other])
+    Rpad = np.zeros((2, 10, 3))
+    Zpad = np.zeros((2, 10), int)
+    Rpad[0, :5], Zpad[0, :5] = R_str, Z
+    Rpad[1], Zpad[1] = Rd, np.concatenate([Z, Z])
+    np.savez(tmp_path / "t.npz", R=Rpad, Z=Zpad, N=np.array([5, 10]))
+    rr = bs.training_bond_ranges([tmp_path / "t.npz"], reference=(Z, R))
+    assert set(rr) == {"C-H", "C-Cl"}
+    assert rr["C-Cl"]["max"] == pytest.approx(2.6)
+    naive = bs.training_bond_ranges([tmp_path / "t.npz"])
+    assert naive["C-Cl"]["max"] < 2.4  # censored by the detection cutoff
+
+
+def test_relaxed_scan_holds_bond_and_lowers_energy():
+    Z, R = _dcm_c2v()
+    ef = _pair_toy(Z, R, plant=(3.5, 1.9, 0.12))
+    s = [x for x in bs.build_scans(Z, R, bs.ScanConfig(angles=False, grids=False, dr=0.1)) if x.bond_class == "X-H"][0]
+    Rr, Er, ok = bs.relaxed_bond_scan(Z, s, ef)
+    assert ok.all()
+    np.testing.assert_allclose(np.linalg.norm(Rr[:, 1] - Rr[:, 0], axis=-1), s.q, atol=1e-6)
+    E_rigid, _ = ef(s.R)
+    assert np.all(Er <= E_rigid + 0.01)  # BFGS fmax tolerance; warm starts may pick a neighbouring basin
+    rep = bs.run_scans(Z, R, [s], {"toy": ef}, relaxed=True)
+    assert rep["scans"][0]["results"]["toy"]["relaxed"]["defects"]["defect"]

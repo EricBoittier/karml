@@ -123,9 +123,9 @@ and a centroid friction of 1/`--tau-centroid`, and OBABO splitting. Each bead fe
 ring polymer is sampled at T_P = P·T. Independent replicas are batched with `vmap`. `--beads 1` gives classical
 Langevin MD through the same code, so a classical baseline is one flag away. The tests check:
 
-* the centroid-virial kinetic energy of a harmonic oscillator against the exact finite-P value (agreement better
-  than 0.3 % at P = 4, 8 and 16);
-* that the P → ∞ limit matches (ħω/4) coth(βħω/2);
+* the centroid-virial kinetic energy of a harmonic oscillator against the exact finite-P value at P = 8, to 1 %.
+  A manual check agreed to 0.2 % at P = 4, 8 and 16;
+* that the exact finite-P reference reaches (ħω/4) coth(βħω/2) as P → ∞;
 * equipartition at P = 1.
 
 **Scores.**

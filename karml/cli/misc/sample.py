@@ -150,7 +150,8 @@ def _bond_scan(args) -> int:
                         bond_mode=args.mode, angles=not args.no_angles, grids=not args.no_grids,
                         contacts=not args.no_contacts, dedupe=not args.no_dedupe, symmetry_tol=args.symmetry_tol)
     scans = bs.build_scans(Z, R, cfg)
-    ranges = bs.training_bond_ranges(args.train_npz) if args.train_npz else None
+    mono = bs.fragments(bs.bond_graph(Z, R), len(Z))[0]
+    ranges = bs.training_bond_ranges(args.train_npz, reference=(Z[mono], R[mono])) if args.train_npz else None
     print(f"{len(scans)} scans ({sum(len(s.q) for s in scans)} points), {len(models)} model(s)")
     if not models:
         args.out.mkdir(parents=True, exist_ok=True)
@@ -220,7 +221,8 @@ def _pimd_beads(args) -> int:
                     T_kin=float(res.kprim_temp.mean()))
         np.savez(args.out / "trajectory.npz", frames=X, time_fs=time_fs, kcv=res.kcv, epot=res.epot, Z=Z,
                  masses=res.masses)
-    ranges = bs.training_bond_ranges(args.train_npz) if args.train_npz else None
+    mono = bs.fragments(bs.bond_graph(Z, R), len(Z))[0]
+    ranges = bs.training_bond_ranges(args.train_npz, reference=(Z[mono], R[mono])) if args.train_npz else None
     holes = hole_thresholds_from_report(json.loads(args.scan_report.read_text())) if args.scan_report else None
     flat = np.asarray(X, float).reshape(-1, len(Z), 3)
     rng = np.random.default_rng(args.seed)

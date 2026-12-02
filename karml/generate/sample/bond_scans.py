@@ -646,10 +646,26 @@ def detect_defects(q, E, dEdq, q_ref: float, *, kind: str = "bond", etol: float 
 # --------------------------------------------------------------------------- run
 
 
-def training_bond_ranges(paths: Iterable[str | Path], *, scale: float = 1.3, max_frames: int | None = None) -> dict:
-    """Min/max covalent bond length per element pair (``"C-H"``) over training npz files."""
+def training_bond_ranges(paths: Iterable[str | Path], *, reference: tuple | None = None, scale: float = 1.3,
+                         max_frames: int | None = None) -> dict:
+    """Min/max bond length per element pair (``"C-H"``) over training npz files.
+
+    With ``reference=(Z_ref, R_ref)`` (one monomer) the bonds are those of the reference topology,
+    measured in every consecutive block of ``len(Z_ref)`` atoms whose elements match ``Z_ref``
+    (monomers and each monomer of a dimer).  Use this: re-detecting bonds per frame with a distance
+    cutoff censors the maximum at the cutoff and picks up short intermolecular contacts.
+    Without ``reference`` bonds are re-detected per frame (``scale`` x covalent radii).
+    """
     from ase.data import chemical_symbols
 
+    def key(a, b):
+        return "-".join(sorted((chemical_symbols[int(a)], chemical_symbols[int(b)]), key=lambda s: (s == "H", s)))
+
+    ref_bonds = None
+    if reference is not None:
+        Zr = np.asarray(reference[0], int)
+        ref_bonds = [(i, j) for i, j, _ in detect_bonds(Zr, reference[1])]
+        m = len(Zr)
     rng: dict[str, list[float]] = {}
     for p in paths:
         d = np.load(p, allow_pickle=True)
@@ -658,11 +674,14 @@ def training_bond_ranges(paths: Iterable[str | Path], *, scale: float = 1.3, max
         for f in range(n):
             k = int(N[f])
             z, r = Z[f, :k], R[f, :k]
-            for i, j, _ in detect_bonds(z, r, scale=scale):
-                key = "-".join(sorted((chemical_symbols[int(z[i])], chemical_symbols[int(z[j])]),
-                                      key=lambda s: (s == "H", s)))
+            if ref_bonds is not None:
+                pairs = [(o + i, o + j) for o in range(0, k - m + 1, m) if np.array_equal(z[o:o + m], Zr)
+                         for i, j in ref_bonds]
+            else:
+                pairs = [(i, j) for i, j, _ in detect_bonds(z, r, scale=scale)]
+            for i, j in pairs:
                 dist = float(np.linalg.norm(r[i] - r[j]))
-                lo_hi = rng.setdefault(key, [np.inf, -np.inf])
+                lo_hi = rng.setdefault(key(z[i], z[j]), [np.inf, -np.inf])
                 lo_hi[0] = min(lo_hi[0], dist)
                 lo_hi[1] = max(lo_hi[1], dist)
     return {k: {"min": v[0], "max": v[1]} for k, v in rng.items()}
