@@ -498,3 +498,74 @@ karml md-system --backend pycharmm --ml-potential-mode physnet --mlpot-pbc \
 This needs a CHARMM build and a prepared box (PSF/CRD); see the liquid box workflow page. Energies reported by MD
 follow the E_ref convention of section 2.3. Because the zero is the MP2 relaxed monomer, a molecule's ML energy is
 its MP2 deformation energy. This makes gas-phase references and ΔH_vap bookkeeping straightforward.
+
+## 8. Cheaper models: degree reduction (L = 1 → L = 0)
+
+**What L = 0 removes.** With `max_degree: 0` the e3x messages are purely radial: there are no vector (L = 1)
+channels, and the only tensor-product path is (0, 0 → 0). The model is still exactly rotation-invariant, because
+it only sees distances. It loses the angular information that L = 1 messages build up over iterations.
+
+**Size and cost.** The scalar-only model has about 35% fewer parameters at the same width: 9,866 vs 15,178 for
+ACO 32/0/2 vs 32/1/2. The ML/MM inference proxy (all liquid pairs with r_COM ≤ 8 Å) gets much cheaper. On one RTX
+2080 Ti, per ACO frame:
+
+| cell | ms per frame | relative to 32/1/2 |
+|---|---|---|
+| 32/1/2 | 55 | 1 |
+| 32/0/2 | 7.3 | 1/7.6 |
+| 64/0/2 | 11.9 | 1/4.6 |
+| 128/0/2 | 20 | 1/2.75 |
+
+So 128/0/2 (138k parameters) is still cheaper than 32/1/2.
+
+**Weight transfer from a trained L = 1 parent.** Add L = 0 cells to the scaling grid like any other cell
+(`max_degree: 0`). A trained L = 1 model can also be reduced:
+
+```bash
+$PY -m karml.models.physnetjax.physnetjax.utils.convert_degree \
+    work_mp2_acodcm/runs/aco_smoke/aco_smoke_best.json work_mp2_acodcm/aco_smoke_L0.json --max-degree 0 --natoms 20
+```
+
+The converter builds the `max_degree: 0` model with the parent's features, iterations, n_res, basis and cutoff. It
+then walks both parameter trees:
+
+- **copied:** embeddings, the even-scalar (`0+`) dense and radial-filter kernels, the readout, ZBL and the energy
+  bias;
+- **sliced:** the `MessagePass_*/tensor` kernels, down to their (0, 0 → 0) entries;
+- **dropped:** the `1-` vector-channel kernels.
+
+It prints the table of actions and asserts every shape.
+
+The child is **not** equivalent to its parent. In L = 1, the scalar channels also receive (1, 1 → 0) contributions,
+and those are gone. Zero-shot, a 32/1/2 ACO parent (July test F MAE 0.25) becomes F MAE 9.9 kcal/mol/Å. The
+conversion is exact only when all degree > 0 weights vanish; `tests/unit/test_physnet_convert_degree.py` checks that.
+
+Use the child as a warm start for fine-tuning: set `physnet_checkpoint: <child.json>` in a normal training config,
+with `max_degree: 0` and `match_checkpoint_architecture: false`.
+
+## 9. Rotation augmentation
+
+**How it works.** `rot_augment: true` (with `rot_perturbation: 1.0` for uniform SO(3)) rotates every training
+structure by its own random rotation at every step. One matrix R per structure acts on every vector and tensor label
+in the batch:
+
+| label | transformation |
+|---|---|
+| positions | R·r |
+| forces | R·F |
+| dipoles `D` | R·D |
+| quadrupoles `Q`, (3,3) or flattened (9) | R Q Rᵀ |
+
+Energies are untouched. Rotation is about the origin, which for a translation-invariant model is equivalent to
+rotating about the centroid, and padding atoms stay at zero. The tests are in
+`tests/unit/test_physnet_rot_augment.py`: distances are preserved, F, D and Q transform correctly, E is unchanged,
+the rotations are orthonormal with det +1, and turning augmentation off reproduces the old batches bit for bit.
+
+**When to use it.**
+
+- **Energy/force-only e3x PhysNet (L = 0 or 1):** optional. These models are invariant (E) and equivariant
+  (F = −∇E) by construction. Measured over 100 random rotations of 32 test structures in float32, the largest
+  deviations are 4e-4 kcal/mol in E and 1.4e-3 kcal/mol/Å in F, i.e. float noise. Augmentation should therefore change
+  accuracy only within seed noise; the A/B runs in the scaling study (`rotaug_*`) check this.
+- **Dipole or quadrupole targets with a head that is not equivariant by construction:** required. Without it, the
+  model only learns the orientations present in the data.
