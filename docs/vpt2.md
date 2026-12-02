@@ -44,8 +44,14 @@ runs an analytic water-like model and, given a checkpoint, a real molecule.
 
    Imaginary modes are reported (`n_imaginary`), as are modes below `low_freq_flag` (200 cm⁻¹).
 3. Builds the quartic force field in dimensionless normal coordinates q (x = x₀ + T q, T = M^-1/2 L ω^-1/2):
-   - `autodiff` (default for ML): φ_ijk from a `jvp` of `jax.hessian` along each mode, and φ_iijj from a nested `jvp`
-     of the Hessian diagonal, both `vmap`ped over modes. Exact, with no step size.
+   - `fd_hessian_richardson` (default for ML): central differences of exact float64 JAX Hessians at ±δ and ±δ/2
+     along each mode, combined as (4F(δ/2) − F(δ))/3. This takes 4n Hessians, has an O(δ⁴) error, and at δ = 0.05
+     differs from exact autodiff by < 1e-4 cm⁻¹. It needs no third- or fourth-derivative compilation, so a single
+     cold run is about 2× faster than `autodiff`.
+   - `autodiff`: exact, with no step size. A single nested forward-mode pass per mode, `vmap`ped over modes, gives
+     the cubic row φ_e·· and the semi-diagonal quartic φ_··ee together; no Cartesian 3rd/4th-order tensors are
+     formed. Compilation (13–22 s on CPU) is done once per architecture and molecule: further checkpoints of the
+     same architecture, such as training seeds, reuse it, and then the force field takes 0.05 s (DCM) to 2 s (ACO).
    - `fd_hessian`: central differences of Cartesian Hessians at ±δ along each mode (2n Hessians). δ = 0.05 by
      default, the same as pyvpt2's `DISP_SIZE` and ORCA's `AnharmDisp`. This is the default for PySCF HF/DFT
      (analytic Hessians).
@@ -63,10 +69,15 @@ runs an analytic water-like model and, given a checkpoint, a real molecule.
 | masses | most-abundant isotope (as Gaussian, CFOUR, Psi4/pyvpt2); `--masses average` matches ORCA's default |
 | φ_ijk, φ_iijj, x_ij, frequencies, ZPE | cm⁻¹ (reduced dimensionless normal coordinates, Watson Hamiltonian) |
 
-- **Float64 is required.** `run_vpt2`, `vpt2_algebra` and the JAX providers raise if `jax_enable_x64` is off.
-- **PhysNet float32 layers.** PhysNet's `Dense` layers hard-code `dtype=float32`. The checkpoint provider switches
-  the module dtype to float64 while tracing and casts all parameters to float64. Without this, the energy is
-  float32-rounded and finite-difference checks fail at the 1e-4 level.
+- **Float64 is the default and is required for the default path.** `run_vpt2`, `vpt2_algebra` and the float64
+  providers raise if `jax_enable_x64` is off. See the precision study below for when float32 is enough.
+- **PhysNet float32 layers.** PhysNet's `Embed` and output `Dense` layers hard-code `dtype=float32`. With
+  `precision="float64"` the checkpoint provider switches the module dtype to float64 while tracing and casts all
+  parameters to float64.
+  - For autodiff derivatives this promotion changes harmonic frequencies and fundamentals by only ≤ 6e-5 cm⁻¹
+    (`precision="mixed"` in the table below), and the cost is not measurable.
+  - It does matter for finite differences of energies: the float32 output layer rounds the energy at the 1e-7 eV
+    level.
 - **ZBL.** The ZBL repulsion term keeps float32 internally, but it is exactly zero beyond its 0.6 Å switching window.
   The provider refuses geometries with a pair distance closer than 0.65 Å.
 
@@ -260,21 +271,78 @@ and the C=O stretch is unchanged (1726.7 cm⁻¹).
 | ACO, torsions harmonic | s0 | 18465.0 | 18241.2 | 27.0 |
 | ACO, torsions harmonic | s2 | 18501.7 | 18294.2 | 34.1 |
 
-### Timings
+### Speed
 
-CPU only (32-core workstation, `JAX_PLATFORMS=cpu`, float64, 8 threads), one run at a time. GPU was not timed.
+CPU only, 8 threads, float64, on a shared 32-core workstation. The load average was 28–36 during these
+measurements, so absolute times are inflated and noisy. No GPU was available, either on the workstation or on the
+CPU cluster, so GPU was not timed.
 
-- Most of the `autodiff` force-field time is XLA compilation of the third- and fourth-order derivative graphs. For
-  acetone, compiling the cubic and quartic terms takes 4.4 s and 7.7 s, and running them takes 0.5 s and 1.7 s.
-- `fd_hessian` uses exact JAX Hessians at 2n displaced geometries. It takes under 1 s and agrees with `autodiff` to
-  ≤ 0.21 cm⁻¹.
+One cold `run_vpt2` per process (prod s1):
 
-| run (prod s1) | load (s) | optimise (s) | force field (s) | algebra (s) | run_vpt2 total (s) | process wall incl. imports (s) |
-|---|---|---|---|---|---|---|
-| dcm autodiff | 1.6 | 8.4 | 18.85 | 0.39 | 27.7 | 31.1 |
-| dcm ff=fd_hessian | 1.1 | 8.0 | 0.07 | 0.38 | 8.5 | 10.9 |
-| aco exclude=0,1 | 1.0 | 8.3 | 21.22 | 0.45 | 30.0 | 32.5 |
-| aco exclude=0,1 ff=fd_hessian | 1.4 | 7.9 | 1.01 | 0.41 | 9.3 | 12.4 |
+| molecule | force field | cold total (s) | optimise | Hessian | force field | algebra | max Δν vs exact (cm⁻¹) | load avg |
+|---|---|---|---|---|---|---|---|---|
+| DCM | autodiff δ=0.05 | 33.3 | 7.2 | 4.8 | 20.61 | 0.66 | 3e-12 | 32 |
+| DCM | fd_hessian_richardson δ=0.05 | 12.2 | 6.7 | 4.7 | 0.20 | 0.57 | 5e-05 | 33 |
+| DCM | fd_hessian_richardson δ=0.025 | 12.4 | 7.0 | 4.7 | 0.20 | 0.50 | 3e-06 | 33 |
+| DCM | fd_hessian δ=0.0125 | 11.8 | 6.6 | 4.5 | 0.11 | 0.52 | 1e-02 | 31 |
+| ACO | autodiff δ=0.05 | 33.7 | 6.6 | 4.4 | 21.85 | 0.84 | 3e-12 | 32 |
+| ACO | fd_hessian_richardson δ=0.05 | 14.9 | 6.6 | 4.8 | 2.81 | 0.65 | 3e-06 | 32 |
+| ACO | fd_hessian_richardson δ=0.025 | 14.8 | 6.6 | 4.8 | 2.77 | 0.65 | 2e-07 | 29 |
+| ACO | fd_hessian δ=0.0125 | 13.1 | 6.4 | 4.7 | 1.42 | 0.62 | 6e-03 | 28 |
+
+The default (Richardson FD) cold run takes 12–15 s, against 33 s for autodiff and 28–30 s for the previous
+version. About 7 s of the cold run is the geometry optimisation, including compiling `value_and_grad`, and about 5 s
+is compiling the Hessian.
+
+Several checkpoints of the same architecture in one process reuse the compiled functions:
+
+| molecule | default (Richardson FD) cold, first seed (s) | default, further seeds (s) | autodiff force field cold / warm (s) | Hessian cold / warm (s) |
+|---|---|---|---|---|
+| DCM | 15.1 | 0.2, 0.2 | 21.8 / 0.09 | 6.6 / 0.007 |
+| ACO | 14.1 | 19.7, 3.0 | 25.8 / 2.14 | 5.8 / 0.040 |
+
+Further seeds take 0.2 s (DCM) and about 3 s (ACO). The 19.7 s ACO value is one run under heavy CPU contention.
+
+### Precision study
+
+Which precision is needed?
+
+| variant | DCM max Δω | DCM max Δx | DCM max Δν | DCM ΔZPE | ACO max Δω | ACO max Δx | ACO max Δν | ACO ΔZPE |
+|---|---|---|---|---|---|---|---|---|
+| mixed (float64 coords/params, PhysNet layers left float32), autodiff | 1.9e-05 | 1.2e-13 | 1.9e-05 | 3.8e-05 | 5.5e-05 | 1.8e-12 | 5.5e-05 | 3.2e-04 |
+| float32 model (x64 on, partly promoted), autodiff, float64 algebra | 4.5e-04 | 2.9e-04 | 5.8e-04 | 3.5e-04 | 1.5e-03 | 4.8e-04 | 7.8e-04 | 2.6e-03 |
+| float32 model + float32 Hessian/force constants/algebra, autodiff | 4.5e-04 | 3.2e-04 | 6.8e-04 | 2.5e-04 | 1.5e-03 | 4.7e-04 | 7.4e-04 | 2.4e-03 |
+| pure float32 model and derivatives (x64 off), autodiff, float64 algebra | 2.3e-03 | 4.6e-03 | 0.01 | 5.9e-03 | 2.1e-03 | 1.1e-03 | 3.3e-03 | 5.6e-03 |
+| float64 FD of Hessians, step=0.0125 | 0.0e+00 | 0.01 | 0.01 | 7.0e-03 | 0.0e+00 | 5.2e-03 | 6.3e-03 | 6.0e-03 |
+| float64 FD of Hessians, step=0.025 | 0.0e+00 | 0.04 | 0.05 | 0.03 | 0.0e+00 | 0.02 | 0.03 | 0.02 |
+| float64 FD of Hessians, step=0.05 | 0.0e+00 | 0.17 | 0.21 | 0.11 | 0.0e+00 | 0.08 | 0.10 | 0.10 |
+| float64 FD of Hessians, step=0.1 | 0.0e+00 | 0.69 | 0.85 | 0.45 | 0.0e+00 | 0.33 | 0.41 | 0.38 |
+| float64 FD of Hessians, step=0.2 | 0.0e+00 | 2.75 | 3.34 | 1.79 | 0.0e+00 | 1.34 | 1.62 | 1.54 |
+| pure float32 FD of Hessians, step=0.0125 | 2.3e-03 | 2.96 | 5.92 | 4.83 | 2.1e-03 | 9.60 | 63.88 | 164.36 |
+| pure float32 FD of Hessians, step=0.025 | 2.3e-03 | 1.12 | 1.67 | 1.19 | 2.1e-03 | 2.75 | 19.77 | 38.12 |
+| pure float32 FD of Hessians, step=0.05 | 2.3e-03 | 0.27 | 0.26 | 0.15 | 2.1e-03 | 0.72 | 5.26 | 10.43 |
+| pure float32 FD of Hessians, step=0.1 | 2.3e-03 | 0.65 | 0.87 | 0.33 | 2.1e-03 | 0.32 | 1.32 | 3.39 |
+| pure float32 FD of Hessians, step=0.2 | 2.3e-03 | 2.73 | 3.37 | 1.79 | 2.1e-03 | 1.32 | 1.66 | 2.25 |
+
+Maximum absolute differences (cm⁻¹) from float64 exact autodiff, prod s1 models at the same float64 geometry; ACO with torsions excluded; ν are DVPT2 fundamentals, ZPE resonance-free.
+
+- **Autodiff is insensitive to precision.**
+  - Float32 model evaluation, even with x64 off entirely, changes harmonic frequencies, x_ij, fundamentals and
+    the ZPE by ≤ 0.011 cm⁻¹.
+  - A float32 VPT2 algebra adds nothing measurable.
+  - Float32 does not speed up the CPU runs (same wall time within noise).
+- **Finite differences of Hessians need float64.**
+  - With float32 Hessians the error is rounding noise amplified by 1/δ². It is at least 0.26 cm⁻¹ (DCM) and
+    1.3 cm⁻¹ (ACO) at the best step, and up to 64 cm⁻¹ in ν and 164 cm⁻¹ in the ZPE at δ = 0.0125. The ACO ZPE
+    sums many noisy φ_iijj.
+  - With float64 the FD error is pure O(δ²) truncation (0.1–0.2 cm⁻¹ at δ = 0.05). Richardson extrapolation
+    removes it.
+- **The geometry optimisation needs float64.** Float32 gradients carry about 1e-7 Eh/bohr of noise, above the
+  1e-8 Eh/bohr target.
+
+Recommendation, which is also the default: float64 everywhere, with Richardson FD of exact Hessians. Float32
+(`--precision float32`) is adequate only with `--force-field autodiff` at a geometry optimised in float64; it is
+tested in `tests/unit/test_vpt2.py::test_precision_guard`.
 
 ## References
 
