@@ -16,7 +16,7 @@ import numpy as np
 
 HERE = Path(os.environ.get("MP2_ACODCM_WORK", Path.cwd() / "work_mp2_acodcm")).resolve()  # working dir (data/, subsets/, runs/, ...)
 # July RI-MP2 split files (R, Z, N, F, E_total, kind, r_com, src_index, source) + meta.json
-SRC = Path(os.environ.get("MP2_ACODCM_SRC", "/mmhome/boittier/home/metatomic-runs/training/acodcm_mp2/data"))
+SRC = Path(os.environ.get("MP2_ACODCM_SRC", str(Path.home() / "metatomic-runs/training/acodcm_mp2/data")))
 HA = 27.211386  # eV per hartree (same constant as the RI-MP2 label collector, label/STATUS.md)
 ACO_RELAXED_MP2_HA = -192.761510943  # MP2 relaxed monomer (ACO, ORCA 6.0.1 TightOpt; 6.1.0 gives -192.761511188, kept old)
 DCM_RELAXED_MP2_HA = -958.603746698537  # MP2 relaxed monomer (DCM, ORCA 6.1.0 TightOpt+NumFreq, r0opt, 2 Dec)

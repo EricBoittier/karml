@@ -12,7 +12,7 @@ KCAL = 23.060549
 HERE = Path(os.environ.get("MP2_ACODCM_WORK", Path.cwd() / "work_mp2_acodcm")).resolve()  # working dir (data/, subsets/, runs/, ...)
 DATA = HERE / "data"
 RUNS = HERE / "runs"
-LABEL_DIR = Path(os.environ.get("MP2_ACODCM_LABELS", "/mmhome/boittier/home/metatomic-runs/analysis/mp2_dataset_2026-12-02/label/data"))
+LABEL_DIR = Path(os.environ.get("MP2_ACODCM_LABELS", str(Path.home() / "metatomic-runs/analysis/mp2_dataset_2026-12-02/label/data")))
 MOL = {"aco": dict(n_mono=10, pad=20, zmax=8), "dcm": dict(n_mono=5, pad=10, zmax=17)}
 BINS = [0.0, 3.5, 4.5, 5.5, 6.5, 8.0, np.inf]
 BIN_LABELS = ["<3.5", "3.5-4.5", "4.5-5.5", "5.5-6.5", "6.5-8", ">8"]
