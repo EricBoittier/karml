@@ -16,7 +16,6 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from scalecommon import DATA, KCAL, LABEL_DIR, MOL, eref_for_run, fragment_map, load_model, meta, metrics, monomer_pool, predict, shift_to_eref  # noqa
-from scalecommon import ROT_SEED, pred_delta, rot_predict, summarize_copies  # noqa
 
 
 def load_set(mol, name):
@@ -59,6 +58,7 @@ def rot_block(mol, d, E0, F0, predict_fn, K, mono_E_pred_rot=None, mono_E_ref=No
     """Metrics of K fixed-seed rotated copies of d (see scalecommon): {"K", "seed", "mean", "max", "max_abs_delta",
     "pred_delta"}. predict_fn(R, Z, N) -> (E, F) in eV, eV/A; mono_E_pred_rot (K, n_pool) for E_int."""
     from karml.utils.rotations import rotate_structure_data
+    from scalecommon import ROT_SEED, pred_delta, rot_predict, summarize_copies  # lazy: workers may hold an older scalecommon
 
     rots, Er, Fr = rot_predict(predict_fn, np.asarray(d["R"]), np.asarray(d["Z"]), np.asarray(d["N"]), K)
     copies = []
@@ -97,7 +97,7 @@ def evaluate(run_dir, which=("best",), sets=("mp2test",), force=False, rot=0):
         _, params, model = load_model(ck, pad)
         Em, _ = predict(model, params, pool["R"], pool["Z"], pool["N"])
         pf = lambda R, Z, N: predict(model, params, R, Z, N)  # noqa: E731
-        Em_r = rot_predict(pf, pool["R"], pool["Z"], pool["N"], rot)[1] if rot else None
+        Em_r = __import__("scalecommon").rot_predict(pf, pool["R"], pool["Z"], pool["N"], rot)[1] if rot else None
         for s in todo:
             try:
                 d = load_set(mol, s)
@@ -127,7 +127,7 @@ def evaluate_ckpt(ckpt, mol, out_dir, sets=("mp2test",), rot=0, e_ref_run=None):
     _, params, model = load_model(ckpt, MOL[mol]["pad"])
     Em, _ = predict(model, params, pool["R"], pool["Z"], pool["N"])
     pf = lambda R, Z, N: predict(model, params, R, Z, N)  # noqa: E731
-    Em_r = rot_predict(pf, pool["R"], pool["Z"], pool["N"], rot)[1] if rot else None
+    Em_r = __import__("scalecommon").rot_predict(pf, pool["R"], pool["Z"], pool["N"], rot)[1] if rot else None
     res = {}
     for s in sets:
         try:

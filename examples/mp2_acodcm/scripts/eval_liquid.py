@@ -20,7 +20,6 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from labelsets import load, uid_pool  # noqa
 from scalecommon import KCAL, MOL, eref_for_run, load_model, meta, predict  # noqa
-from scalecommon import ROT_SEED, back_rotate, pred_delta, rot_predict, summarize_copies  # noqa
 
 BANDS = [("<3.5", 0, 3.5), ("3.5-4.5", 3.5, 4.5), ("<4.5", 0, 4.5), ("4.5-5.5", 4.5, 5.5), ("5.5-6.5", 5.5, 6.5),
          ("6.5-8", 6.5, 8.0), (">8", 8.0, 99.0), ("all", 0, 99.0)]
@@ -58,6 +57,8 @@ def evaluate_ckpt(ckpt, mol, setname="test", e_ref_run=None, rot=0):
 
 def rot_liquid(mol, d, E, F, Em, Fm, Rm, Zm, PN, ix, shift, predict_fn, K, base=None):
     """Rotated-copy block of evaluate_ckpt (see module docstring)."""
+    from scalecommon import ROT_SEED, back_rotate, pred_delta, rot_predict, summarize_copies  # lazy: workers may hold an older scalecommon
+
     rots, Er, Fr = rot_predict(predict_fn, d["R"], d["Z"], d["N"], K)
     rots_m, Emr, Fmr = rot_predict(predict_fn, Rm, Zm, PN, K)
     Fb, Fmb = back_rotate(rots, Fr), back_rotate(rots_m, Fmr)

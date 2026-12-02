@@ -105,6 +105,10 @@ def rotate_structure_data(data: dict, rotations, keys=("R", "F", "D", "Q", "F_in
         elif k == "D":
             if v.ndim == 2 and v.shape[-1] == 3:
                 out[k] = np.einsum("bij,bj->bi", rot, v).astype(v.dtype)
+            elif v.ndim == 3 and v.shape[1:] == (1, 3):
+                out[k] = np.einsum("bij,baj->bai", rot, v).astype(v.dtype)
+            else:
+                raise ValueError(f"rotate_structure_data: dipole label D has shape {v.shape}, expected (n, 3)")
         elif v.ndim == 3 and v.shape[-1] == 3:
             out[k] = np.einsum("bij,baj->bai", rot, v).astype(v.dtype)
     return out

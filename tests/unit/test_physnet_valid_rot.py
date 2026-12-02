@@ -57,6 +57,27 @@ def test_rotate_structure_data():
     np.testing.assert_array_equal(o["R"][:, 3], 0.0)  # padding stays at zero
     # input untouched
     assert not np.allclose(o["R"], d["R"])
+    with pytest.raises(ValueError):
+        rotate_structure_data({"D": np.zeros((n, 4))}, rot)
+
+
+def test_plateau_transform_smoke_with_rot(tmp_path):
+    """Default reduce-on-plateau transform (fed valid_loss_rot when K > 0) runs and logs the rot keys."""
+    from karml.cli.make.make_training import main_loop, parse_train_args
+
+    _toy_npz(tmp_path / "train.npz", 40, 0)
+    _toy_npz(tmp_path / "valid.npz", 8, 1)
+    cfg = tmp_path / "p.yaml"
+    cfg.write_text("\n".join([
+        f"data: {tmp_path / 'train.npz'}", f"valid_data: {tmp_path / 'valid.npz'}", f"ckpt_dir: {tmp_path / 'ck'}",
+        "tag: p", "batch_size: 4", "num_epochs: 1", "learning_rate: 0.001", "max_steps: 20", "eval_every_steps: 10",
+        "export_best_json: true", "save_every_epoch: false", "best: false", "valid_rot_augment: 2", "rot_augment: true",
+        "features: 8", "max_degree: 0", "num_iterations: 1", "num_basis_functions: 4", "n_res: 1", "cutoff: 5.0",
+        "max_atomic_number: 8", "zbl: false", "charges: false", "use_energy_bias: true", "quiet: true", "seed: 0",
+    ]) + "\n")
+    main_loop(parse_train_args(["--config", str(cfg)]))
+    hist = json.loads((tmp_path / "ck" / "p_history.json").read_text())["history"]
+    assert [h["step"] for h in hist] == [10, 20] and all("valid_loss_rot" in h for h in hist)
 
 
 # --------------------------------------------------------------------------------------------- trainer

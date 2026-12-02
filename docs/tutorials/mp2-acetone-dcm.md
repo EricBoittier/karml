@@ -564,8 +564,9 @@ the rotations are orthonormal with det +1, and turning augmentation off reproduc
 **When to use it.**
 
 - **Dipole (or any other vector or tensor property) in the loss:** required, for training, validation and test
-  alike (`rot_augment: true`, `valid_rot_augment: 4`, `--rot 4`). Without it, the model only learns, and is only
-  scored on, the orientations present in the data.
+  alike (`rot_augment: true`, `valid_rot_augment: 4`, and a rotated test of the dipole). Without it, the model only
+  learns, and is only scored on, the orientations present in the data. The example eval scripts below score E, F,
+  E_int and F_int only, so a dipole test needs its own rotated evaluation (`fixed_rotations`, `rotate_structure_data`).
 - **Energy/force-only e3x PhysNet (L = 0 or 1):** optional. These models are invariant (E) and equivariant
   (F = −∇E) by construction. Measured over 100 random rotations of 32 test structures in float32, the largest
   deviations are 4e-4 kcal/mol in E and 1.4e-3 kcal/mol/Å in F, i.e. float noise. Augmentation should therefore change
