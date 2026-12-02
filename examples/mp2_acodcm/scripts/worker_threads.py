@@ -56,6 +56,16 @@ def run_inproc(rr):
     from karml.cli.make.make_training import main as train_main
 
     rd = RUNS / rr["id"]; rd.mkdir(parents=True, exist_ok=True)
+    if rr.get("init_from"):  # warm start: optionally reduce the parent's max_degree first (convert_degree)
+        src = Path(rr["init_from"])
+        if rr.get("init_convert_degree") is not None:
+            from karml.models.physnetjax.physnetjax.utils.convert_degree import convert_checkpoint, format_report
+            dst = rd / f"init_L{int(rr['init_convert_degree'])}.json"
+            rows = convert_checkpoint(src, dst, int(rr["init_convert_degree"]), natoms=run_one.MOL[rr["mol"]]["pad"], verbose=False)
+            (rd / "init_conversion.txt").write_text(format_report(rows) + "\n")
+            rr["init_ckpt"] = str(dst)
+        else:
+            rr["init_ckpt"] = str(src)
     cfg = run_one.config(rr)
     with open(rd / "config.yaml", "w") as f:
         yaml.safe_dump(cfg, f, sort_keys=False)
@@ -95,6 +105,8 @@ def main():
     ap.add_argument("--slots", type=int, default=4)
     ap.add_argument("--groups", nargs="*", default=None)
     ap.add_argument("--runlist", default=str(run_one.HERE / "runlist.jsonl"))
+    ap.add_argument("--include", default=None, help="regex: only claim run ids matching it")
+    ap.add_argument("--exclude", default=None, help="regex: never claim run ids matching it")
     ap.add_argument("--idle-exit-min", type=float, default=240, help="exit after this long with nothing claimable")
     a = ap.parse_args()
     import jax
@@ -118,6 +130,11 @@ def main():
         rows = [json.loads(l) for l in open(a.runlist) if l.strip()]
         if a.groups:
             rows = [r for r in rows if r["group"] in a.groups]
+        import re as _re
+        if a.include:
+            rows = [r for r in rows if _re.search(a.include, r["id"])]
+        if a.exclude:
+            rows = [r for r in rows if not _re.search(a.exclude, r["id"])]
         for r in rows:
             if len(running) >= a.slots:
                 break
@@ -126,6 +143,8 @@ def main():
             lr = resolve_lr(r)
             if lr is None:
                 continue
+            if r.get("init_from") and not (Path(r["init_from"]).parent / "DONE").exists():
+                continue  # parent checkpoint not trained yet
             rr = dict(r, lr_resolved=lr, lr_value=float(lr))
             if r["lr"] == "auto":
                 rr["id"] = r["id"].replace("lrauto", f"lr{lr}")

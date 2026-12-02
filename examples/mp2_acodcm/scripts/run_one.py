@@ -31,6 +31,8 @@ def config(r):
         "max_steps": int(r["max_steps"]), "eval_every_steps": 2000, "schedule_fn": "cosine_steps",
         "lr_warmup_steps": 1000, "lr_alpha": 0.01, "transform": "none", "export_best_json": True,
         "print_freq": 1,
+        **({"physnet_checkpoint": str(r["init_ckpt"])} if r.get("init_ckpt") else {}),
+        **({"rot_augment": True, "rot_perturbation": 1.0} if r.get("rot_augment") else {}),
     }
 
 
