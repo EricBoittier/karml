@@ -69,7 +69,9 @@ on both sides. Energy should rise monotonically on each side. It reports:
 * `turnover` and `non_monotonic`: the analytic dE/dq has the wrong sign by more than `--ftol`
   (0.05 eV/Å), or changes sign.
 
-Contacts are checked only on the repulsive side.
+Each defect also gets a `severity`. It is `accessible` when the lowest barrier guarding it is below 2 eV,
+which thermal or zero-point motion can reach. Otherwise it is `high-energy`, for example a wall that collapses
+only at overlapping atoms, 8 eV up. Contacts are checked only on the repulsive side.
 
 **Outputs.**
 

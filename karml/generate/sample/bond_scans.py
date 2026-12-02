@@ -580,11 +580,13 @@ def _side_walk(E, dEdq, idx: Sequence[int], etol: float, ftol: float, sign: floa
 
 
 def detect_defects(q, E, dEdq, q_ref: float, *, kind: str = "bond", etol: float = 0.005, ftol: float = 0.05,
-                   basin_window: float | None = None) -> dict:
+                   basin_window: float | None = None, accessible_eV: float = 2.0) -> dict:
     """Flag holes on one 1-D curve E(q) (q ascending).  Energies relative to the basin minimum.
 
     ``etol`` (eV) is the smallest drop counted as a well; ``ftol`` (eV per q unit) the smallest
-    wrong-sign derivative counted as a turnover.  Returns a JSON-ready dict with ``defect`` (bool),
+    wrong-sign derivative counted as a turnover.  ``severity`` is ``"accessible"`` when the lowest
+    barrier guarding a defect is below ``accessible_eV`` (default 2 eV), else ``"high-energy"``
+    (e.g. a wall that collapses only 8 eV up, at overlapping atoms).  Returns a JSON-ready dict with ``defect`` (bool),
     ``reasons`` and per-side details (``inner`` = q < q_basin, ``outer`` = q > q_basin).
     """
     q = np.asarray(q, float)
@@ -621,8 +623,15 @@ def detect_defects(q, E, dEdq, q_ref: float, *, kind: str = "bond", etol: float 
         reasons.append("non_monotonic_wall")
     if "turnover_q" in outer or "turnover_q" in inner:
         reasons.append("turnover")
+    barriers = [o["barrier_eV"] for o in (inner, outer) if o.get("false_well")]
+    defect = bool(set(reasons) & {"inner_turnover", "false_well", "below_equilibrium"})
+    # severity: can thermal / zero-point motion reach the defect?  (barrier above the basin, eV)
+    lowest = min(barriers) if barriers else (0.0 if len(below) else None)
+    severity = None if not defect else ("accessible" if lowest is not None and lowest < accessible_eV else "high-energy")
     return {
-        "defect": bool(set(reasons) & {"inner_turnover", "false_well", "below_equilibrium"}),
+        "defect": defect,
+        "severity": severity,
+        "lowest_barrier_eV": lowest,
         "reasons": reasons,
         "q_basin": float(q[b]),
         "E_basin_eV": E0,
@@ -701,6 +710,8 @@ def run_scans(Z, R, scans: Sequence[Scan], models: Mapping[str, EnergyForces], *
                     "min_barrier_eV": min((r["outer"]["barrier_eV"] for r in rows if r["outer"].get("false_well")),
                                           default=None),
                 }
+                sev = [r["severity"] for r in rows if r["defect"]]
+                res["defects"]["severity"] = ("accessible" if "accessible" in sev else ("high-energy" if sev else None))
             else:
                 res["defects"] = detect_defects(s.q, E, dEdq, s.q_ref, kind=s.kind, etol=etol, ftol=ftol)
             if relaxed and s.kind == "bond":
@@ -726,7 +737,7 @@ def summarize(report: dict) -> list[dict]:
             d = res["defects"]
             if not d.get("defect"):
                 continue
-            row = {"scan": s["id"], "kind": s["kind"], "model": name}
+            row = {"scan": s["id"], "kind": s["kind"], "model": name, "severity": d.get("severity")}
             if s["kind"] == "grid":
                 row.update(n_rows_defect=d["n_rows_defect"], n_rows=d["n_rows"], min_barrier_eV=d["min_barrier_eV"])
             else:
