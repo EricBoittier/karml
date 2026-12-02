@@ -154,6 +154,13 @@ def train_model(
     soft_well_aux=None,
     frozen_mm_lj_sigma_scale=None,
     frozen_mm_lj_epsilon_scale=None,
+    max_steps=None,
+    eval_every_steps=None,
+    lr_warmup_steps=None,
+    lr_decay_steps=None,
+    lr_alpha=None,
+    on_best=None,
+    history_out=None,
 ):
     """
     Train a PhysNetJax model with comprehensive logging and checkpointing.
@@ -249,6 +256,26 @@ def train_model(
         0.999.  Validation, checkpointing and restart all use the EMA weights,
         so this affects the saved model.  Set to ``0.0`` to disable EMA
         entirely (``ema_params`` then tracks the raw parameters exactly).
+
+    max_steps : int | None, optional
+        Step-based training: run exactly this many optimizer steps instead of
+        ``num_epochs`` passes.  Batches come from an endless stream that
+        reshuffles the train set at each pass, and validation/logging/checkpoint
+        logic runs every ``eval_every_steps`` steps (one "epoch" of the loop =
+        one evaluation block; ``epoch-K`` checkpoints are block K).  Avoids the
+        fixed per-epoch overhead dominating small train sets.
+    eval_every_steps : int | None, optional
+        Evaluation interval in step mode (default 2000).
+    lr_warmup_steps, lr_decay_steps, lr_alpha : optional
+        Passed to ``get_optimizer`` (``warmup_steps``/``decay_steps``/``alpha``)
+        for ``schedule_fn`` 'cosine_steps' / 'cosine'.  ``lr_decay_steps`` None
+        means the total number of optimizer steps of this run.
+    on_best : callable | None, optional
+        ``on_best(ema_params, info)`` is called each time the objective improves
+        (``info``: step, epoch, objective value, valid MAEs).
+    history_out : list | None, optional
+        If a list is given, one dict per evaluation (step, epoch, lr, train/valid
+        loss and MAEs in kcal units) is appended to it.
 
     Returns
     -------
@@ -401,11 +428,32 @@ def train_model(
     # Initialize model parameters and optimizer state.
     key, init_key = jax.random.split(key)
 
+    n_train_rows = int(np.asarray(train_data["E"]).shape[0])
+    steps_per_pass = max(n_train_rows // int(batch_size), 1)
+    step_mode = max_steps is not None and int(max_steps) > 0
+    if step_mode:
+        max_steps = int(max_steps)
+        eval_every_steps = int(eval_every_steps or 2000)
+        if eval_every_steps <= 0:
+            raise ValueError("eval_every_steps must be > 0")
+        num_epochs = -(-max_steps // eval_every_steps)  # evaluation blocks
+        total_steps = max_steps
+        print(
+            f"Step-based training: {max_steps} optimizer steps, evaluation every "
+            f"{eval_every_steps} steps ({num_epochs} blocks; {steps_per_pass} steps per "
+            f"pass over {n_train_rows} train rows)",
+            flush=True,
+        )
+    else:
+        total_steps = int(num_epochs) * steps_per_pass
     optimizer, transform, schedule_fn, optimizer_kwargs = get_optimizer(
         learning_rate=learning_rate,
         schedule_fn=schedule_fn,
         optimizer=optimizer,
         transform=transform,
+        warmup_steps=lr_warmup_steps,
+        decay_steps=(int(lr_decay_steps) if lr_decay_steps else total_steps),
+        alpha=lr_alpha,
         **({} if clip_global is None else {"clip_global": float(clip_global)}),
     )
 
@@ -678,6 +726,59 @@ def train_model(
     print(f"Training loss will use doCharges={do_charges}", flush=True)
 
 
+    def _optimizer_step_count(state_):
+        """Optimizer update count (max over the chain's ``count`` leaves)."""
+        try:
+            import optax.tree_utils as _otu
+
+            counts = _otu.tree_get_all_with_path(state_, "count")
+            if counts:
+                return int(max(int(np.asarray(c)) for _, c in counts))
+        except Exception:  # pragma: no cover - exotic optimizer states
+            pass
+        return None
+
+    global_step = _optimizer_step_count(opt_state) or 0
+    best_step = None
+
+    if step_mode:
+        key, stream_key = jax.random.split(key)
+
+        def _train_batch_stream(stream_key):
+            # Endless stream: a fresh shuffle (same batching as epoch mode) per pass.
+            while True:
+                stream_key, pass_key = jax.random.split(stream_key)
+                if batch_method == "advanced":
+                    _kw = {
+                        "key": pass_key,
+                        "data": train_data,
+                        "batch_size": batch_size,
+                        "num_atoms": num_atoms,
+                        "data_keys": data_keys,
+                        "rot_augment": rot_augment,
+                        "rot_perturbation": rot_perturbation,
+                    }
+                    if isinstance(batch_args_dict, dict):
+                        _kw.update(batch_args_dict)
+                    _pass = _prepare_batches(_kw)
+                else:
+                    _pass = _prepare_batches_default(
+                        pass_key,
+                        data=train_data,
+                        batch_size=batch_size,
+                        num_atoms=num_atoms,
+                        data_keys=data_keys,
+                        rot_augment=rot_augment,
+                        rot_perturbation=rot_perturbation,
+                    )
+                for _b in _pass:
+                    yield _b
+
+        train_stream = _train_batch_stream(stream_key)
+        # Restarted step-mode runs resume at the block after the restored one.
+        if restart and global_step:
+            step = global_step // eval_every_steps + 1
+
     live_context = Live(auto_refresh=False) if console is not None else nullcontext()
     with live_context as live:
         # Train for 'num_epochs' epochs.
@@ -705,7 +806,14 @@ def train_model(
             ):
                 kwargs.update(batch_args_dict)
 
-            if batch_method == "advanced":
+            if step_mode:
+                import itertools
+
+                _n_block = min(eval_every_steps, max_steps - global_step)
+                if _n_block <= 0:
+                    break
+                train_batches = itertools.islice(train_stream, _n_block)
+            elif batch_method == "advanced":
                 train_batches = _prepare_batches(kwargs)
             else:
                 train_batches = _prepare_batches_default(
@@ -803,6 +911,7 @@ def train_model(
                     distill_dipole=distill_dipole,
                     debug=True,
                 )
+                global_step += 1
                 if (
                     frozen_mm_lj_sigma_scale is not None
                     and frozen_mm_lj_epsilon_scale is not None
@@ -890,7 +999,9 @@ def train_model(
             train_energy_mae *= conversion["energy"]
             train_forces_mae *= conversion["forces"]
             scale = transform_state.scale
-            slr = schedule_fn(epoch)
+            # LR of the last update of this epoch/block (the schedule is indexed by
+            # optimizer step; it used to be evaluated at the epoch number).
+            slr = schedule_fn(max(global_step - 1, 0))
             lr_eff = scale * slr
 
             train_time = time.time()
@@ -921,9 +1032,38 @@ def train_model(
             improved = obj_res[objective] < best_loss
             if improved:
                 best_loss = obj_res[objective]
+                best_step = global_step
                 epochs_without_improvement = 0
+                if on_best is not None:
+                    on_best(
+                        ema_params,
+                        {
+                            "step": int(global_step),
+                            "epoch": int(epoch),
+                            "objective": objective,
+                            "value": float(best_loss),
+                            "valid_energy_mae": float(valid_energy_mae),
+                            "valid_forces_mae": float(valid_forces_mae),
+                        },
+                    )
             else:
                 epochs_without_improvement += 1
+            if history_out is not None:
+                history_out.append(
+                    {
+                        "epoch": int(epoch),
+                        "step": int(global_step),
+                        "lr": float(lr_eff),
+                        "train_loss": float(train_loss),
+                        "valid_loss": float(valid_loss),
+                        "train_energy_mae": float(train_energy_mae),
+                        "train_forces_mae": float(train_forces_mae),
+                        "valid_energy_mae": float(valid_energy_mae),
+                        "valid_forces_mae": float(valid_forces_mae),
+                        "wall_s": float(time.time() - start_time),
+                        "improved": bool(improved),
+                    }
+                )
 
             should_save = save_every_epoch or (best and improved)
             best_ = improved and best
@@ -940,6 +1080,7 @@ def train_model(
                     "ema_params": ema_params,
                     "params": params,
                     "epoch": epoch,
+                    "step": int(global_step),
                     "opt_state": opt_state,
                     "best_loss": best_loss,
                     "lr_eff": lr_eff,
@@ -1007,7 +1148,7 @@ def train_model(
                     f"best={float(best_loss):.6g} "
                     f"valid_E_MAE={float(_raw_valid_e_mae) * _EV_TO_KCAL_MOL:.4f} kcal/mol "
                     f"valid_F_MAE={float(_raw_valid_f_mae) * _EV_TO_KCAL_MOL:.4f} kcal/mol/A "
-                    f"lr={float(lr_eff):.3g} t={epoch_length}",
+                    f"lr={float(lr_eff):.3g} t={epoch_length} step={global_step}",
                     flush=True,
                 )
                 sys.stderr.flush()  # Flush errors too

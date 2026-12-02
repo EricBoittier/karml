@@ -20,6 +20,7 @@ Args:
 from __future__ import annotations
 
 import argparse
+import os
 import json
 from contextlib import nullcontext
 from pathlib import Path
@@ -516,7 +517,56 @@ See examples/hybrid_mm_charges/ for hybrid-mm + mm_charge_mode (fixed/latent/fix
         type=str,
         default=None,
         dest="schedule_fn",
-        help="Learning rate schedule string (e.g. 'warmup', 'cosine')",
+        help="Learning rate schedule string (e.g. 'warmup', 'cosine', 'cosine_steps')",
+    )
+    parser.add_argument(
+        "--lr-warmup-steps",
+        "--lr_warmup_steps",
+        type=int,
+        default=None,
+        dest="lr_warmup_steps",
+        help="Linear LR warmup steps for schedule_fn 'cosine_steps'",
+    )
+    parser.add_argument(
+        "--lr-decay-steps",
+        "--lr_decay_steps",
+        type=int,
+        default=None,
+        dest="lr_decay_steps",
+        help="Cosine decay length in optimizer steps (default: all steps of the run)",
+    )
+    parser.add_argument(
+        "--lr-alpha",
+        "--lr_alpha",
+        type=float,
+        default=None,
+        dest="lr_alpha",
+        help="Final LR as a fraction of the peak for 'cosine'/'cosine_steps' (default 0.01 for cosine_steps)",
+    )
+    parser.add_argument(
+        "--max-steps",
+        "--max_steps",
+        type=int,
+        default=None,
+        dest="max_steps",
+        help="Step-based training: run exactly this many optimizer steps (overrides num_epochs)",
+    )
+    parser.add_argument(
+        "--eval-every-steps",
+        "--eval_every_steps",
+        type=int,
+        default=None,
+        dest="eval_every_steps",
+        help="Validation interval in optimizer steps when --max-steps is set (default 2000)",
+    )
+    parser.add_argument(
+        "--export-best-json",
+        "--export_best_json",
+        action="store_true",
+        default=False,
+        dest="export_best_json",
+        help="Write <ckpt_dir>/<tag>_best.json (portable EMA params+config) at every "
+        "objective improvement, plus <tag>_final.json and <tag>_history.json at the end",
     )
 
     # Training Control Options
@@ -1607,6 +1657,28 @@ def main_loop(args):
             flush=True,
         )
 
+    _history: list = []
+    _best_info: dict = {}
+
+    def _portable(params_tree):
+        _inner = normalize_flax_params_for_apply(params_tree, backend="jax")["params"]
+        return {"params": _inner, "config": model.return_attributes()}
+
+    def _write_json_atomic(path: Path, payload) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        with open(tmp, "w") as fh:
+            json.dump(payload, fh, default=to_jsonable)
+        os.replace(tmp, path)
+
+    _export_dir = Path(ckpt_dir) if ckpt_dir else Path(".")
+
+    def _on_best(ema_tree, info):
+        _best_info.clear()
+        _best_info.update(info)
+        if args.export_best_json:
+            _write_json_atomic(_export_dir / f"{args.tag}_best.json", _portable(ema_tree))
+
     with _train_device_ctx:
         ema_params, best_loss, run_ckpt_dir = train_model(
             train_key,
@@ -1669,6 +1741,22 @@ def main_loop(args):
             frozen_mm_lj_epsilon_scale=(
                 _frozen_scales[1] if _frozen_scales is not None else None
             ),
+            max_steps=args.max_steps,
+            eval_every_steps=args.eval_every_steps,
+            lr_warmup_steps=args.lr_warmup_steps,
+            lr_decay_steps=args.lr_decay_steps,
+            lr_alpha=args.lr_alpha,
+            on_best=_on_best,
+            history_out=_history,
+        )
+
+    if args.export_best_json:
+        _write_json_atomic(_export_dir / f"{args.tag}_final.json", _portable(ema_params))
+        _write_json_atomic(
+            _export_dir / f"{args.tag}_history.json",
+            {"tag": args.tag, "best": dict(_best_info), "history": _history,
+             "objective": args.objective, "max_steps": args.max_steps,
+             "eval_every_steps": args.eval_every_steps},
         )
 
     if args.metrics_plot and run_ckpt_dir is not None:
