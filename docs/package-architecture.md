@@ -19,12 +19,12 @@ flowchart TB
   end
 
   subgraph karml_pkg["karml package"]
-    CLI["cli\n126 modules"]
+    CLI["cli\n127 modules"]
     IFACE["interfaces\n242 modules"]
-    MODELS["models\n153 modules"]
+    MODELS["models\n154 modules"]
     UTILS["utils\n51 modules"]
     DATA["data\n19 modules"]
-    GEN["generate\n15 modules"]
+    GEN["generate\n19 modules"]
     GUI["gui\n0 modules"]
     SPEC["spectra\n2 modules"]
   end
@@ -139,7 +139,7 @@ canonical paths above.
 
 ```mermaid
 flowchart TB
-  MAIN["cli/__main__.py\n67 subcommands"]
+  MAIN["cli/__main__.py\n68 subcommands"]
 
   subgraph make["cli/make"]
     MKRES["make_res"]
