@@ -1,0 +1,42 @@
+# DCM PhysNet on RI-MP2/def2-TZVP monomers + homodimers, from scratch (no PET labels, no PET weights).
+# Production recipe of the 2 Dec 2026 pilot: 32/1/2, 600k fixed optimizer steps, 1k warmup + cosine to 1 % of peak,
+# no reduce_on_plateau, EMA 0.999, best-valid (F MAE) EMA weights exported as <tag>_best.json.
+# Paths are relative to the karml repository root and the default MP2_ACODCM_WORK=work_mp2_acodcm.
+data: work_mp2_acodcm/data/dcm_train.npz
+valid_data: work_mp2_acodcm/data/dcm_valid.npz
+ckpt_dir: work_mp2_acodcm/runs/dcm_mp2_f32l1t2_scratch
+tag: dcm_mp2_f32l1t2_scratch
+seed: 0
+# model
+features: 32
+max_degree: 1
+num_iterations: 2
+num_basis_functions: 16
+n_res: 3
+cutoff: 6.0
+zbl: true
+use_energy_bias: true
+charges: false
+max_atomic_number: 17
+# loss and optimisation
+energy_weight: 1.0
+forces_weight: 52.91
+batch_size: 32
+learning_rate: 0.0005
+ema_decay: 0.999
+objective: valid_forces_mae
+transform: none            # no reduce_on_plateau
+schedule_fn: cosine_steps  # warmup then cosine over exactly max_steps
+lr_warmup_steps: 1000
+lr_alpha: 0.01
+max_steps: 600000
+eval_every_steps: 2000
+num_epochs: 1              # ignored when max_steps is set
+early_stop_patience: null
+# outputs: only the portable JSONs (no per-epoch orbax checkpoints)
+save_every_epoch: false
+best: false
+export_best_json: true
+conversion:
+  energy: 23.060549
+  forces: 23.060549

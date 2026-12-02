@@ -127,6 +127,7 @@ nav:
   - Training & sampling:
       - sections/training-sampling.md
       - Training NPZ contract: training-npz-contract.md
+      - "Tutorial: RI-MP2 acetone / DCM PhysNet (scratch, scaling, deployment)": tutorials/mp2-acetone-dcm.md
       - Bayesian design of compact PES datasets: bayesian-pes-design.md
       - Nudged elastic band (NEB): neb.md
       - Diffusion Monte Carlo (DMC): dmc.md
