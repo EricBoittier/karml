@@ -563,9 +563,59 @@ the rotations are orthonormal with det +1, and turning augmentation off reproduc
 
 **When to use it.**
 
+- **Dipole (or any other vector or tensor property) in the loss:** required, for training, validation and test
+  alike (`rot_augment: true`, `valid_rot_augment: 4`, `--rot 4`). Without it, the model only learns, and is only
+  scored on, the orientations present in the data.
 - **Energy/force-only e3x PhysNet (L = 0 or 1):** optional. These models are invariant (E) and equivariant
   (F = −∇E) by construction. Measured over 100 random rotations of 32 test structures in float32, the largest
   deviations are 4e-4 kcal/mol in E and 1.4e-3 kcal/mol/Å in F, i.e. float noise. Augmentation should therefore change
-  accuracy only within seed noise; the A/B runs in the scaling study (`rotaug_*`) check this.
-- **Dipole or quadrupole targets with a head that is not equivariant by construction:** required. Without it, the
-  model only learns the orientations present in the data.
+  accuracy only within seed noise; the A/B runs in the scaling study (`rotaug_*`) check this. Rotated evaluation
+  (below) is available as a sanity check.
+
+### 9.1 Rotated validation and test
+
+Both are opt-in (default off) and use fixed rotations, so numbers are comparable between evaluations, runs and
+checkpoints. Structure `i` of rotated copy `k` is always rotated by `fixed_rotations(n, k)[i]` from
+`karml.utils.rotations` (seed 12345, `fold_in` per copy and per structure index).
+
+- **Validation during training:** `valid_rot_augment: K` in the physnet-train YAML (or `--valid-rot-augment K`).
+  The K rotated copies of the validation set are built once at start-up, with the same batch layout as the unrotated
+  set; R, F, D and Q are rotated and E is unchanged. Every evaluation logs the unrotated values (`valid_loss`,
+  `valid_energy_mae`, `valid_forces_mae`, ...), the mean over copies (`*_rot`) and the max over copies of the per-copy
+  value (`*_rot_max`), both in the `[epoch ...]` line and in `<tag>_history.json`. The best checkpoint is selected
+  on the rotated mean of the objective (`valid_loss_rot` for the default objective). With K = 0 the validation is
+  unchanged.
+- **Test:** `eval_run.py --rot K` (July MP2 test, `--sets mp2test mp2valid liquid`) and `eval_liquid.py --rot K`
+  (liquid test with E_int and F_int) write a `"rot"` block into the same eval json:
+  - `mean` and `max` over copies of every metric;
+  - `max_abs_delta`, the largest |rotated − unrotated| per metric;
+  - `pred_delta`, the prediction-level check max |E_k − E_0| and max |MᵀF_k − F_0|.
+
+  Every row is rotated independently: a dimer and its fragments get different matrices. This is exact for E_int,
+  since E is invariant. F_int is formed from back-rotated forces in the original frame, and its error is then rotated
+  with the dimer's matrix.
+
+**Reading a rotated/unrotated discrepancy.** Look at the prediction level and at rotation-invariant metrics first.
+
+- `pred_delta`, E MAE, E_int MAE and every force *RMSE* must agree to float32 noise (about 1e-3 kcal/mol/Å in F,
+  1e-4 kcal/mol in E). A larger difference means a component that is not invariant: a non-equivariant head, an
+  absolute-frame feature, or a padding or masking bug.
+- A per-component force MAE, and a per-component max, legitimately differ by up to a few per cent. The L1 norm of an
+  error vector changes under rotation (|M·e|₁ ≠ |e|₁), so when errors are anisotropic in the data frame, the rotated
+  MAE is the fair orientation average. This anisotropy is typical of sets generated in a canonical frame, such as the
+  July NMS set and the rigid scans. The max over copies of a component maximum swings much more than that, because a
+  single large error vector is projected differently.
+
+**Check on the production models.** The check used the L = 1 checkpoints: 2 molecules × 3 seeds, K = 4, CPU,
+float32. Values are the max |rotated − unrotated| over the six runs, in kcal/mol and kcal/mol/Å.
+
+| set | E MAE | E_int MAE | F RMSE | F MAE (component) | per-structure max \|ΔE\| / \|ΔF\| |
+|---|---|---|---|---|---|
+| July test | 4e-6 | 5e-6 | 2e-6 | 1.2e-3 | 3.3e-4 / 1.5e-3 |
+| July valid | 5e-6 | 4e-6 | 1e-6 | 1.6e-3 | 3.6e-4 / 1.5e-3 |
+| liquid test (F_int RMSE 3e-6, F_int MAE 6e-3) | 5e-6 | 3e-6 | 1e-6 | 5.6e-3 | 3.2e-4 / 2.1e-3 |
+| rigid scans, predictions only | – | – | – | – | 5.3e-4 / 5.8e-3 (1.5e-3 without clashes) |
+
+Every invariant quantity agrees to float32 noise, on the canonical-frame sets as well. The component F MAE moves by
+at most 0.6 % (July) and 2 % (liquid, where a few large-error vectors dominate). The larger scan force deltas come
+only from clash geometries with very large forces, so they are float32 relative noise.
