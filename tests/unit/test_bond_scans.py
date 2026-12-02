@@ -290,3 +290,12 @@ def test_relaxed_scan_holds_bond_and_lowers_energy():
     assert np.all(Er <= E_rigid + 0.01)  # BFGS fmax tolerance; warm starts may pick a neighbouring basin
     rep = bs.run_scans(Z, R, [s], {"toy": ef}, relaxed=True)
     assert rep["scans"][0]["results"]["toy"]["relaxed"]["defects"]["defect"]
+
+
+def test_training_ranges_robust_to_permuted_h(tmp_path):
+    Z, R = _acetone_c2v()
+    Rp = R.copy()
+    Rp[[4, 7]] = Rp[[7, 4]]  # swap an H between the two methyls (label permutation, same molecule)
+    np.savez(tmp_path / "p.npz", R=np.stack([R, Rp]), Z=np.stack([Z, Z]), N=np.array([10, 10]))
+    rr = bs.training_bond_ranges([tmp_path / "p.npz"], reference=(Z, R))
+    assert rr["C-H"]["max"] == pytest.approx(1.09, abs=1e-6)

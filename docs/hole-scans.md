@@ -21,7 +21,8 @@ In the RI-MP2 DCM training set, for example, every C–H bond lies between 1.01 
 Outside that range the model is unconstrained, so it can:
 
 * **turn over on a stretch.** A smooth MLP can pass a barrier and then fall into a false well.
-  Every DCM checkpoint of the MP2 scaling study has one at r(C–H) ≈ 1.4–1.5 Å, beyond a barrier of 0.7–1.2 eV;
+  Every DCM checkpoint of the MP2 scaling study has one. For the production seeds the barrier is 0.7–1.2 eV at
+  r(C–H) ≈ 1.4–1.5 Å, and the well lies at 1.8–2.1 Å;
 * **bind a hard contact.** For example, an acetone dimer model bound an O⋯O contact far inside the repulsive wall.
 
 Classical MD at 300 K never reaches these regions, so the defect stays invisible until a long, hot or
@@ -77,7 +78,7 @@ only at overlapping atoms, 8 eV up. Contacts are checked only on the repulsive s
 
 | File | Contents |
 |---|---|
-| `report.json` | every curve, per model, with the defect summary and, with `--train-npz`, the training range of each bond type |
+| `report.json` | every curve, per model, with the defect summary and, with `--train-npz`, the training range of each bond type (measured on the reference monomer topology in every monomer block of the training frames, so neither a distance cutoff nor intermolecular contacts bias it) |
 | `scans.npz` | all scan geometries |
 | `flagged.npz` | the points inside each defect region, from barrier − 0.1 Å to the well + 0.1 Å; with model energies |
 | `orca/*.inp` | ORCA inputs for the flagged points (with `--orca`) |

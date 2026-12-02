@@ -650,9 +650,10 @@ def training_bond_ranges(paths: Iterable[str | Path], *, reference: tuple | None
                          max_frames: int | None = None) -> dict:
     """Min/max bond length per element pair (``"C-H"``) over training npz files.
 
-    With ``reference=(Z_ref, R_ref)`` (one monomer) the bonds are those of the reference topology,
-    measured in every consecutive block of ``len(Z_ref)`` atoms whose elements match ``Z_ref``
-    (monomers and each monomer of a dimer).  Use this: re-detecting bonds per frame with a distance
+    With ``reference=(Z_ref, R_ref)`` (one monomer) heavy-heavy bonds are those of the reference
+    topology and each H is bonded to its nearest heavy atom (H labels are often permuted between
+    frames), measured in every consecutive block of ``len(Z_ref)`` atoms whose elements match
+    ``Z_ref`` (monomers and each monomer of a dimer).  Use this: re-detecting bonds per frame with a distance
     cutoff censors the maximum at the cutoff and picks up short intermolecular contacts.
     Without ``reference`` bonds are re-detected per frame (``scale`` x covalent radii).
     """
@@ -675,8 +676,19 @@ def training_bond_ranges(paths: Iterable[str | Path], *, reference: tuple | None
             k = int(N[f])
             z, r = Z[f, :k], R[f, :k]
             if ref_bonds is not None:
-                pairs = [(o + i, o + j) for o in range(0, k - m + 1, m) if np.array_equal(z[o:o + m], Zr)
-                         for i, j in ref_bonds]
+                pairs = []
+                for o in range(0, k - m + 1, m):
+                    if not np.array_equal(z[o:o + m], Zr):
+                        continue
+                    blk = r[o:o + m]
+                    heavy = np.flatnonzero(Zr > 1)
+                    for i, j in ref_bonds:
+                        if Zr[i] > 1 and Zr[j] > 1:
+                            pairs.append((o + i, o + j))
+                    # H atoms: bonded to their nearest heavy atom (robust to permuted H labels, no cutoff)
+                    for h in np.flatnonzero(Zr == 1):
+                        dh = np.linalg.norm(blk[heavy] - blk[h], axis=-1)
+                        pairs.append((o + int(heavy[int(np.argmin(dh))]), o + int(h)))
             else:
                 pairs = [(i, j) for i, j, _ in detect_bonds(z, r, scale=scale)]
             for i, j in pairs:
