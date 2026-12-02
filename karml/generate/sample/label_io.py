@@ -104,12 +104,27 @@ def write_label_npz(path: str | Path, R_list, Z_list, *, pad: int | None = None,
     return path
 
 
-def inverse_distance_descriptor(R: np.ndarray) -> np.ndarray:
-    """Rotation/translation invariant descriptor: all inverse interatomic distances (B, n(n-1)/2)."""
+def inverse_distance_descriptor(R: np.ndarray, Z=None) -> np.ndarray:
+    """Rotation/translation invariant descriptor: all inverse interatomic distances (B, n(n-1)/2).
+
+    With ``Z`` the values are sorted within each element-pair group, which makes the descriptor
+    invariant to permuted labels of same-element atoms (e.g. methyl H swapped between frames).
+    """
     R = np.asarray(R, dtype=float)
     if R.ndim == 2:
         R = R[None]
     n = R.shape[1]
     iu = np.triu_indices(n, 1)
     d = np.linalg.norm(R[:, :, None, :] - R[:, None, :, :], axis=-1)[:, iu[0], iu[1]]
-    return 1.0 / np.maximum(d, 1e-6)
+    x = 1.0 / np.maximum(d, 1e-6)
+    if Z is None:
+        return x
+    Z = np.asarray(Z).reshape(-1)
+    keys = np.array([min(Z[i], Z[j]) * 1000 + max(Z[i], Z[j]) for i, j in zip(*iu)])
+    order = np.argsort(keys, kind="stable")
+    x, keys = x[:, order], keys[order]
+    out = np.empty_like(x)
+    for k in np.unique(keys):
+        m = keys == k
+        out[:, m] = np.sort(x[:, m], axis=1)
+    return out

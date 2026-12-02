@@ -238,7 +238,7 @@ def _pimd_beads(args) -> int:
         if "Z" in d.files and len(seed_X) and not np.array_equal(np.asarray(d["Z"])[m][0, : len(Z)], Z):
             seed_X = None  # different atom order: FPS without the training seed
     idx = pb.select_for_labelling(flat[take], sc, args.n_select, sigma_threshold=args.sigma_threshold, seed_X=seed_X,
-                                  seed=args.seed)
+                                  seed=args.seed, Z=Z)
     sel = pb.write_selection(args.out, flat[take], Z, idx, sc, pad=args.pad, orca=args.orca,
                              keywords=args.orca_keywords, nprocs=args.orca_nprocs, maxcore=args.orca_maxcore)
     summary = {"n_configs": int(len(flat)), "n_scored": int(len(take)), **meta, "selection": sel}

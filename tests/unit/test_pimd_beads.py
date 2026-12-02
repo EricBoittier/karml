@@ -107,3 +107,14 @@ def test_scoring_and_fps_selection(tmp_path):
     res = pb.write_selection(tmp_path, X, Z, idx, sc, pad=5)
     d = np.load(res["npz"])
     assert d["R"].shape == (5, 5, 3) and res["orca_inputs"] == 5
+
+
+def test_descriptor_permutation_invariant_with_z():
+    from karml.generate.sample.label_io import inverse_distance_descriptor
+
+    rng = np.random.default_rng(3)
+    R = rng.standard_normal((5, 3))
+    Z = np.array([6, 1, 1, 17, 17])
+    Rp = R[[0, 2, 1, 4, 3]]
+    np.testing.assert_allclose(inverse_distance_descriptor(R, Z), inverse_distance_descriptor(Rp, Z))
+    assert not np.allclose(inverse_distance_descriptor(R), inverse_distance_descriptor(Rp))

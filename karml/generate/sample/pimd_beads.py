@@ -346,10 +346,11 @@ def score_configurations(X: np.ndarray, Z, bonds: Sequence[tuple[int, int]], *, 
 
 
 def select_for_labelling(X: np.ndarray, scores: Mapping, n_select: int, *, sigma_threshold: float | None = None,
-                         seed_X: np.ndarray | None = None, seed: int = 0) -> np.ndarray:
+                         seed_X: np.ndarray | None = None, seed: int = 0, Z=None) -> np.ndarray:
     """Pick ``n_select`` candidates: keep configurations that are uncertain (sigma_F > threshold) or
     extrapolating (excess > 0 or in_hole), then farthest-point sampling on inverse distances,
-    seeded with ``seed_X`` (e.g. the training monomers) so picks fill gaps in the existing data."""
+    seeded with ``seed_X`` (e.g. the training monomers) so picks fill gaps in the existing data.
+    Pass ``Z`` to sort the descriptor within element-pair groups (robust to permuted H labels)."""
     from karml.acquisition.selection import farthest_point_sampling
     from karml.generate.sample.label_io import inverse_distance_descriptor
 
@@ -363,9 +364,9 @@ def select_for_labelling(X: np.ndarray, scores: Mapping, n_select: int, *, sigma
     cand = np.flatnonzero(keep)
     if len(cand) == 0:
         return cand
-    D = inverse_distance_descriptor(X[cand])
+    D = inverse_distance_descriptor(X[cand], Z)
     if seed_X is not None and len(seed_X):
-        S = inverse_distance_descriptor(seed_X)
+        S = inverse_distance_descriptor(seed_X, Z)
         allD = np.concatenate([S, D])
         pick = farthest_point_sampling(allD, len(S) + min(n_select, len(cand)), selected=list(range(len(S))),
                                        seed=seed)
