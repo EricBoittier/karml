@@ -1,0 +1,270 @@
+# VPT2 anharmonic frequencies
+
+`karml.vpt2` computes second-order vibrational perturbation theory (VPT2) frequencies for a single molecule with a karml
+ML potential. The cubic and semi-diagonal quartic force constants are exact JAX derivatives of the model energy in
+float64. A PySCF provider gives reference values at HF, DFT or MP2 level with the same code path.
+
+It returns:
+
+- harmonic frequencies,
+- VPT2 fundamentals: deperturbed (DVPT2), with the Fermi polyads diagonalised (GVPT2), and with no resonance treatment,
+- anharmonic constants x_ij,
+- Fermi resonances (type 1, 2ω_i ≈ ω_k; type 2, ω_i + ω_j ≈ ω_k),
+- the VPT2 zero-point energy, including the G0 term.
+
+## Usage
+
+```bash
+export JAX_PLATFORMS=cpu          # small molecules: CPU is fine
+karml vpt2 --checkpoint model_best.json --xyz molecule.xyz --json vpt2.json
+karml vpt2 --checkpoint model_best.json --xyz acetone.xyz --exclude-modes 1,2   # methyl torsions harmonic
+karml vpt2 --pyscf hf/def2-svp --xyz water.xyz                                  # PySCF reference
+```
+
+```python
+import jax; jax.config.update("jax_enable_x64", True)
+from karml.vpt2 import run_vpt2
+res = run_vpt2("model_best.json", "molecule.xyz")      # checkpoint path or a provider object
+print(res.table())
+res.nu_gvpt2, res.chi, res.fermi1, res.fermi2, res.zpe_vpt2
+```
+
+[`examples/vpt2/run_vpt2_example.py`](https://github.com/EricBoittier/karml/blob/main/examples/vpt2/run_vpt2_example.py)
+runs an analytic water-like model and, given a checkpoint, a real molecule.
+
+### What `run_vpt2` does
+
+1. Optimises the geometry: BFGS on the provider gradient, then Newton steps with the exact Hessian. The default
+   target is max |g| < 1e-8 Eh/bohr; the ML runs below reach 1e-12 to 1e-14 Eh/bohr. The residual gradient is
+   reported.
+2. Runs a harmonic analysis at the minimum:
+   - translations and rotations are projected out of the mass-weighted Hessian;
+   - normal modes are taken in the principal-axis frame;
+   - the rotational constants and Coriolis ζ are computed there.
+
+   Imaginary modes are reported (`n_imaginary`), as are modes below `low_freq_flag` (200 cm⁻¹).
+3. Builds the quartic force field in dimensionless normal coordinates q (x = x₀ + T q, T = M^-1/2 L ω^-1/2):
+   - `autodiff` (default for ML): φ_ijk from a `jvp` of `jax.hessian` along each mode, and φ_iijj from a nested `jvp`
+     of the Hessian diagonal, both `vmap`ped over modes. Exact, with no step size.
+   - `fd_hessian`: central differences of Cartesian Hessians at ±δ along each mode (2n Hessians). δ = 0.05 by
+     default, the same as pyvpt2's `DISP_SIZE` and ORCA's `AnharmDisp`. This is the default for PySCF HF/DFT
+     (analytic Hessians).
+   - `fd_gradient`: gradients at (±1, ±3) single and (±1, ±1) double displacements (4n + 2n(n−1) gradients). This is
+     the default for PySCF MP2, which has no analytic Hessian.
+4. Evaluates the VPT2 algebra (`karml.vpt2.algebra.vpt2_algebra`), a vectorised JAX port of pyvpt2.
+
+## Units and conventions
+
+| quantity | unit |
+|---|---|
+| input geometry | Å (XYZ) |
+| internal | Hartree, bohr, electron mass (CODATA 2018, full precision in `karml.vpt2.units`) |
+| ML energies | eV, E = E_total − n·E_ref, converted to Hartree; the constant offset is irrelevant |
+| masses | most-abundant isotope (as Gaussian, CFOUR, Psi4/pyvpt2); `--masses average` matches ORCA's default |
+| φ_ijk, φ_iijj, x_ij, frequencies, ZPE | cm⁻¹ (reduced dimensionless normal coordinates, Watson Hamiltonian) |
+
+- **Float64 is required.** `run_vpt2` raises if `jax_enable_x64` is off.
+- **PhysNet float32 layers.** PhysNet's `Dense` layers hard-code `dtype=float32`. The checkpoint provider switches
+  the module dtype to float64 while tracing and casts all parameters to float64. Without this, the energy is
+  float32-rounded and finite-difference checks fail at the 1e-4 level.
+- **ZBL.** The ZBL repulsion term keeps float32 internally, but it is exactly zero beyond its 0.6 Å switching window.
+  The provider refuses geometries with a pair distance closer than 0.65 Å.
+
+### ZPE convention
+
+`zpe_vpt2` is the resonance-free VPT2 ZPE, E₀ = G₀ + ½Σω_i + ¼Σ_{i≤j} x_ij, with the full (non-deperturbed) x and G₀.
+The resonant denominators cancel between x and G₀, so no Fermi treatment is needed. This matches Gaussian's
+`ZPE(anh)` to 5e-4 cm⁻¹. pyvpt2 deperturbs both x and G₀ in the ZPE; that value is kept as `zpe_vpt2_deperturbed`.
+It differs by 0.1 cm⁻¹ for DCM (one Fermi resonance) and by up to 2 cm⁻¹ for acetone.
+
+## Caveats
+
+- **Large-amplitude torsions.** VPT2 assumes small displacements around a single minimum. Near-free rotors break it,
+  for example acetone's methyl torsions (55 and 81 cm⁻¹ harmonic for the ML model): their "fundamentals" come out at
+  −147 and +107 cm⁻¹, and they produce spurious Fermi resonances with the CH stretches.
+  - Treat such modes harmonically and decoupled with `exclude_modes` / `--exclude-modes`, or `exclude_below`
+    (pyvpt2's `VPT2_OMEGA_THRESH`). They then contribute ½ω to the ZPE.
+  - Report both the full and the reduced treatment, and use a hindered-rotor or variational model for the torsions
+    themselves.
+  - Imaginary modes are always excluded.
+- **Fermi resonances.** Detection follows Martin et al. (1995), as in pyvpt2 and Gaussian:
+  - type 1: |2ω_i − ω_k| ≤ 200 cm⁻¹ and φ_iik⁴ / (256 Δ³) ≥ 1 cm⁻¹;
+  - type 2: |ω_i + ω_j − ω_k| ≤ 200 cm⁻¹ and φ_ijk⁴ / (64 Δ³) ≥ 1 cm⁻¹.
+
+  DVPT2 removes the resonant terms. GVPT2 diagonalises the polyads, with couplings φ_iik/4 and φ_ijk/(2√2). GVPT2 is
+  what Gaussian's `freq=anharmonic` prints. Darling–Dennison (1–1, 2–2) resonances are not treated.
+- **Degenerate modes.** Linear molecules and symmetric tops with degenerate modes are not supported, except
+  diatomics, which have a single non-degenerate mode. The algebra is the asymmetric-top, non-degenerate case.
+- **Finite-difference step sizes** (PySCF and the optional `fd_hessian` route for ML):
+  - δ = 0.05 reduced units is a compromise between truncation error, O(δ²), and SCF/CP-SCF noise.
+  - Converge the SCF tightly; PySCFProvider uses `conv_tol` 1e-11.
+  - `force_field["max_cubic_route_diff_Eh"]` reports the disagreement between the independent finite-difference
+    routes to the same φ_ijk (pyvpt2's `check_cubic`).
+  - For the ML models, FD of exact Hessians at δ = 0.05 differs from exact autodiff by ≤ 0.21 cm⁻¹ in the
+    fundamentals and ≤ 0.17 cm⁻¹ in x_ij. Gaussian's FD on the same ML PES differs by ≤ 0.8 cm⁻¹.
+- **ML higher derivatives.** The models are trained on energies and forces, so harmonic frequencies can match MP2
+  closely while cubic and quartic constants are less constrained. The seed spread of the VPT2 fundamentals below
+  (up to 40 cm⁻¹ for C–H stretches) is a direct measure of this.
+
+## Validation
+
+Three independent checks, plus the exact Morse-oscillator test in `tests/unit/test_vpt2.py`.
+
+1. **Shared force field through pyvpt2's own algebra.**
+   - pyvpt2 (commit ab6b5b8d) imports Psi4 at module level. Instead of installing Psi4, karml force fields were fed to
+     `pyvpt2.vpt2.process_vpt2` with a minimal Psi4 stub that only provides a molecule's inertia tensor and rotor
+     type; no Psi4 computation is involved.
+   - Agreement is at machine precision:
+
+| force field | Fermi resonances (karml / pyvpt2) | max Δν DVPT2 | max Δν GVPT2 | max Δx_ij | ΔZPE (deperturbed) |
+|---|---|---|---|---|---|
+| H2O HF/def2-SVP (PySCF FD-Hessian force field) | 0 / 0 | 8e-09 | 8e-09 | 2e-08 | 7e-09 |
+| DCM HF/def2-SVP (PySCF FD-Hessian force field) | 1 / 1 | 1e-09 | 1e-09 | 2e-09 | 2e-10 |
+| DCM ML (prod s1, autodiff force field) | 1 / 1 | 1e-09 | 1e-09 | 2e-09 | 2e-10 |
+| ACO ML (prod s1, all 24 modes) | 15 / 15 | 6e-09 | 6e-09 | 8e-09 | 5e-09 |
+| ACO ML (prod s1, torsions excluded) | 7 / 7 | 6e-10 | 6e-10 | 4e-10 | 5e-10 |
+
+All differences in cm⁻¹ (Fermi count: type 1 + 2 × type 2 entries).
+
+2. **Gaussian 16 (`freq=anharmonic`, GVPT2).**
+   - (a) Same electronic structure (HF/def2-SVP), each code with its own FD scheme.
+   - (b) Gaussian's printed reduced cubic and quartic constants fed through karml's algebra: a shared force field.
+   - (c) Gaussian driven through `External=` by the same ML checkpoint as karml (DCM, prod s1), which tests
+     karml's exact-derivative path against Gaussian's FD of the same PES.
+   - In (b) the residual is the 5-decimal printing of Gaussian's constants.
+   - Gaussian and karml detect the same resonance (2ν(CH₂ scissor) ≈ ν(CH₂ s-stretch)) and give the same GVPT2 shift.
+
+| test | max Δω | max Δν (GVPT2) | max Δx_ij | ΔZPE |
+|---|---|---|---|---|
+| (a) H2O HF/def2-SVP: Gaussian vs karml+PySCF, end to end | 0.0012 | 0.15 | 0.16 | 0.04 |
+| (b) H2O HF/def2-SVP: Gaussian force constants through karml algebra | – | 0.0007 | 0.0002 | 0.0001 |
+| (a) DCM HF/def2-SVP: Gaussian vs karml+PySCF, end to end | 0.0077 | 0.03 | 0.07 | -0.01 |
+| (b) DCM HF/def2-SVP: Gaussian force constants through karml algebra | – | 0.0007 | 0.0003 | 0.0004 |
+| (c) DCM ML PES (prod s1): Gaussian External (FD of model Hessians) vs karml autodiff | 0.0004 | 0.79 | 0.68 | 0.35 |
+| (b) DCM ML PES (prod s1): Gaussian force constants through karml algebra | – | 0.0004 | 0.0000 | -0.0005 |
+
+All differences in cm⁻¹. ΔZPE is karml `zpe_vpt2` − Gaussian `ZPE(anh)`. With pyvpt2's deperturbed ZPE the (b) DCM rows differ by 0.10 cm⁻¹ instead.
+
+3. **Harmonic check.** karml's harmonic analysis of ORCA's RI-MP2 `.hess` reproduces ORCA's printed frequencies to
+   0.01 cm⁻¹ when ORCA's average masses are used.
+
+Not used:
+
+- ORCA 6.0.1 accepted a `%vpt2` block but did not run it; VPT2 is documented for ORCA 6.1.
+- SPECTRO (ntBre/spectro, a Rust translation of the Fortran code) has no licence file, so it was not built or run.
+- CFOUR, Molpro VPT2 and other licensed codes were not used.
+
+## Example: acetone and dichloromethane monomers (RI-MP2/def2-TZVP-trained PhysNet)
+
+Setup:
+
+- Models: three seeds (s0–s2) of the `prod_*_f32l1t2_nall` PhysNet models trained on RI-MP2/def2-TZVP energies and
+  forces.
+- Starting geometries: the RI-MP2 minima.
+- RI-MP2 harmonic frequencies: recomputed from ORCA's NumFreq Hessians with isotope masses. ORCA's own average-mass
+  values are 0–2 cm⁻¹ lower, for example Cl modes in DCM.
+- Mode matching: ML and MP2 modes are matched by eigenvector overlap (Hungarian assignment after a Kabsch alignment).
+- Symmetry labels: C2v, with B2 symmetric in the heavy-atom plane (Shimanouchi's convention for both molecules).
+- Experimental gas-phase fundamentals: from the NIST CCCBDB listing (T. Shimanouchi, *Tables of Molecular
+  Vibrational Frequencies*, NSRDS-NBS 39, 1972); acetone torsions from Smeyers et al. (1993). They are assigned to
+  the ML modes within each irrep by frequency order.
+
+Columns: "GVPT2" is the s1 model; "seed sd" is the standard deviation of GVPT2 over s0–s2. All values in cm⁻¹.
+
+### Dichloromethane
+
+| # | C2v | mode | RI-MP2 harm. | ML harm. | ML−MP2 | ML DVPT2 | ML GVPT2 | seed sd (GVPT2) | exp. | GVPT2−exp. | Fermi / flags |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | A1 | CCl2 scissor | 289.5 | 289.4 | -0.1 | 287.7 | 287.7 | 0.3 | 282 | 5.7 |  |
+| 2 | A1 | CCl2 s-str | 739.8 | 738.1 | -1.8 | 733.5 | 733.5 | 2.5 | 717 | 16.5 |  |
+| 3 | B2 | CCl2 a-str | 792.3 | 791.7 | -0.6 | 776.4 | 776.4 | 1.9 | 758 | 18.4 |  |
+| 4 | B1 | CH2 rock | 923.6 | 920.7 | -2.9 | 907.4 | 907.4 | 4.9 | 898 | 9.4 |  |
+| 5 | A2 | CH2 twist | 1205.6 | 1212.3 | 6.7 | 1160.7 | 1160.7 | 4.5 | 1153 | 7.7 |  |
+| 6 | B2 | CH2 wag | 1314.1 | 1314.4 | 0.3 | 1282.0 | 1282.0 | 6.6 | 1268 | 14.0 |  |
+| 7 | A1 | CH2 scissor | 1491.4 | 1490.9 | -0.5 | 1456.0 | 1456.0 | 1.7 | 1467 | -11.0 | 2v7~v8 |
+| 8 | A1 | CH2 s-str | 3144.2 | 3143.1 | -1.0 | 3046.1 | 3063.3 | 25.9 | 2999 | 64.3 | 2v7~v8 |
+| 9 | B1 | CH2 a-str | 3226.6 | 3224.7 | -1.9 | 3098.4 | 3098.4 | 39.5 | 3040 | 58.4 |  |
+
+### Acetone (methyl torsions treated harmonically)
+
+The ML minimum is C2: the methyl groups are rotated by 8–18° from the eclipsed C2v structure, depending on the seed.
+The C2v labels therefore come from the dominant character. The RI-MP2 structure (`aco_mono_fc`) is the near-C2v
+stationary point with a −13.7 cm⁻¹ torsion. The two torsions are the only modes where ML and MP2 harmonic
+frequencies differ by more than 20 cm⁻¹. With all modes in VPT2, the torsion "fundamentals" are −147 and +107 cm⁻¹,
+and the C=O stretch is unchanged (1726.7 cm⁻¹).
+
+| # | C2v | mode | RI-MP2 harm. | ML harm. | ML−MP2 | ML DVPT2 | ML GVPT2 | seed sd (GVPT2) | exp. | GVPT2−exp. | Fermi / flags |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | A2 | torsion | -13.7 | 55.0 | 68.7 | 55.0 | 55.0 | 8.4 | 77 | -22.0 | harmonic only; **ML−MP2 > 20** |
+| 2 | B1 | torsion | 140.0 | 80.8 | -59.2 | 80.8 | 80.8 | 7.5 | 125 | -44.2 | harmonic only; **ML−MP2 > 20** |
+| 3 | A1 | CCC bend | 379.3 | 379.0 | -0.3 | 380.9 | 380.9 | 2.1 | 385 | -4.1 | v3+v10~v17; v3+v9~v14 |
+| 4 | B1 | CO op-bend | 488.0 | 482.4 | -5.7 | 478.5 | 478.5 | 1.3 | 484 | -5.5 |  |
+| 5 | B2 | CO ip-bend | 533.5 | 532.2 | -1.3 | 532.7 | 532.7 | 3.6 | 530 | 2.7 |  |
+| 6 | A1 | CC s-str | 805.8 | 800.7 | -5.1 | 791.3 | 791.3 | 7.8 | 777 | 14.3 |  |
+| 7 | A2 | CH3 rock | 889.8 | 891.8 | 1.9 | 864.8 | 864.8 | 8.7 | 877 | -12.2 |  |
+| 8 | B2 | CH3 rock | 899.7 | 904.9 | 5.2 | 886.1 | 886.1 | 9.1 | 891 | -4.9 |  |
+| 9 | A1 | CH3 rock | 1086.1 | 1085.6 | -0.5 | 1063.0 | 1063.0 | 7.1 | 1066 | -3.0 | v3+v9~v14 |
+| 10 | B1 | CH3 rock | 1121.6 | 1119.4 | -2.2 | 1090.3 | 1090.3 | 4.8 | 1091 | -0.7 | v3+v10~v17 |
+| 11 | B2 | CC a-str | 1253.7 | 1253.3 | -0.4 | 1220.8 | 1220.8 | 3.8 | 1216 | 4.8 |  |
+| 12 | A1 | CH3 s-def | 1393.6 | 1393.0 | -0.7 | 1339.1 | 1339.1 | 14.0 | 1364 | -24.9 |  |
+| 13 | B2 | CH3 s-def | 1401.5 | 1405.2 | 3.7 | 1351.9 | 1351.9 | 12.4 | 1364 | -12.1 |  |
+| 14 | A1 | CH3 d-def | 1485.8 | 1480.9 | -4.9 | 1429.7 | 1425.1 | 8.4 | 1435 | -9.9 | v3+v9~v14; MP2 overlap 0.89 |
+| 15 | B2 | CH3 d-def | 1477.5 | 1481.9 | 4.4 | 1437.0 | 1437.0 | 3.5 | 1410 | 27.0 |  |
+| 16 | A2 | CH3 d-def | 1481.0 | 1489.8 | 8.7 | 1435.7 | 1435.7 | 4.9 | 1426 | 9.7 | v16+v17~v19; MP2 overlap 0.89 |
+| 17 | B1 | CH3 d-def | 1504.8 | 1504.2 | -0.6 | 1444.7 | 1441.7 | 7.5 | 1454 | -12.3 | 2v17~v20; v16+v17~v19; v3+v10~v17 |
+| 18 | A1 | C=O str | 1766.2 | 1762.4 | -3.8 | 1726.6 | 1726.6 | 5.8 | 1731 | -4.4 |  |
+| 19 | B2 | CH3 s-str | 3067.4 | 3063.3 | -4.2 | 2989.0 | 2996.1 | 25.0 | 2937 | 59.1 | v16+v17~v19 |
+| 20 | A1 | CH3 s-str | 3072.3 | 3070.6 | -1.7 | 2988.4 | 2993.3 | 20.1 | 2937 | 56.3 | 2v17~v20 |
+| 21 | A2 | CH3 d-str | 3149.0 | 3148.9 | -0.2 | 3033.2 | 3033.2 | 8.1 | 2963 | 70.2 |  |
+| 22 | B1 | CH3 d-str | 3154.9 | 3151.7 | -3.1 | 3039.7 | 3039.7 | 12.4 | 2972 | 67.7 |  |
+| 23 | B2 | CH3 d-str | 3197.6 | 3194.6 | -3.1 | 3080.7 | 3080.7 | 11.5 | 3019 | 61.7 |  |
+| 24 | A1 | CH3 d-str | 3198.6 | 3195.6 | -3.1 | 3084.6 | 3084.6 | 13.5 | 3019 | 65.6 |  |
+
+### Zero-point energies
+
+The DMC values are for reference only; they come from older PET-based models.
+
+| system | model | ZPE harm. | ZPE VPT2 (incl. G0) | G0 | DMC (SI, PET-based) |
+|---|---|---|---|---|---|
+| DCM, prod | s1 | 6562.7 | 6493.7 | 5.5 | 6485 ± 7 |
+| DCM, prod | s0 | 6562.6 | 6493.4 | 3.4 | 6485 ± 7 |
+| DCM, prod | s2 | 6572.2 | 6466.4 | -1.3 | 6485 ± 7 |
+| DCM, r1 | s0 | 6562.5 | 6478.8 | 1.8 | 6485 ± 7 |
+| DCM, r1 | s1 | 6562.4 | 6489.9 | 3.2 | 6485 ± 7 |
+| DCM, r1 | s2 | 6561.7 | 6486.0 | 1.6 | 6485 ± 7 |
+| ACO, all modes | s1 | 18463.6 | 18230.9 | 5.4 | 18265 ± 4 |
+| ACO, all modes | s0 | 18465.0 | 18194.6 | 7.2 | 18265 ± 4 |
+| ACO, all modes | s2 | 18501.7 | 18256.8 | 15.2 | 18265 ± 4 |
+| ACO, torsions harmonic | s1 | 18463.6 | 18254.7 | 28.5 | 18265 ± 4 |
+| ACO, torsions harmonic | s0 | 18465.0 | 18241.2 | 27.0 | 18265 ± 4 |
+| ACO, torsions harmonic | s2 | 18501.7 | 18294.2 | 34.1 | 18265 ± 4 |
+
+### Timings
+
+CPU only (32-core workstation, `JAX_PLATFORMS=cpu`, float64), one process per run.
+
+- Most of the `autodiff` force-field time is XLA compilation of the third- and fourth-order derivative graphs. For
+  acetone, compiling the cubic and quartic terms takes 4.4 s and 7.7 s, and running them takes 0.5 s and 1.7 s.
+- `fd_hessian` uses exact JAX Hessians at 2n displaced geometries. It takes under 1 s and agrees with `autodiff` to
+  ≤ 0.21 cm⁻¹.
+
+| run | optimise (s) | force field (s) | algebra (s) | total (s) |
+|---|---|---|---|---|
+| prod_dcm_f32l1t2_nall_s1_lr5e-4_600k | 8.4 | 25.2 | 0.63 | 34.2 |
+| prod_dcm_f32l1t2_nall_s0_lr5e-4_600k | 7.7 | 18.0 | 0.56 | 26.3 |
+| prod_dcm_f32l1t2_nall_s2_lr5e-4_600k | 8.2 | 20.2 | 0.39 | 28.8 |
+| prod_aco_f32l1t2_nall_s1_lr5e-4_600k_ex0-1 | 8.7 | 28.7 | 0.63 | 38.0 |
+| prod_aco_f32l1t2_nall_s0_lr5e-4_600k_ex0-1 | 8.2 | 29.1 | 0.80 | 38.2 |
+| prod_aco_f32l1t2_nall_s2_lr5e-4_600k_ex0-1 | 8.6 | 27.0 | 0.77 | 36.4 |
+| prod_dcm_f32l1t2_nall_s1_lr5e-4_600k_fd_hessian | 8.3 | 0.09 | 0.47 | 8.9 |
+| prod_aco_f32l1t2_nall_s1_lr5e-4_600k_ex0-1_fd_hessian | 8.5 | 0.88 | 0.40 | 9.8 |
+
+## References
+
+- P. M. Nelson, C. D. Sherrill, pyVPT2, <https://github.com/philipmnel/pyvpt2> (BSD-3-Clause). The x_ij, G0, Fermi
+  and polyad code of `karml.vpt2.algebra` is a vectorised translation; see `THIRD_PARTY_NOTICES.md`.
+- V. Barone, *J. Chem. Phys.* **122**, 014108 (2005), GVPT2.
+- J. M. L. Martin, T. J. Lee, P. R. Taylor, J.-P. François, *J. Chem. Phys.* **103**, 2589 (1995), Fermi-resonance
+  criterion.
+- D. A. Clabo, W. D. Allen, R. B. Remington, Y. Yamaguchi, H. F. Schaefer, *Chem. Phys.* **123**, 187 (1988); M. S.
+  Schuurman, W. D. Allen, H. F. Schaefer, *J. Comput. Chem.* **26**, 1106 (2005), the VPT2 ZPE and G0.

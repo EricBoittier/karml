@@ -131,6 +131,7 @@ nav:
       - Bayesian design of compact PES datasets: bayesian-pes-design.md
       - Nudged elastic band (NEB): neb.md
       - Diffusion Monte Carlo (DMC): dmc.md
+      - VPT2 anharmonic frequencies: vpt2.md
   - Environment and HPCs:
       - sections/environment-clusters.md
       - SciCORE cluster guide: scicore.md

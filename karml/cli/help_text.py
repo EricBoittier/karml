@@ -54,6 +54,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[CommandInfo, ...]], ...] = (
                 "mode-check",
                 "Monomer/cluster FD, X–H stretch, vib, kick (+ PBC FD)",
             ),
+            CommandInfo("vpt2", "VPT2 anharmonic frequencies, Fermi resonances, ZPE"),
         ),
     ),
     (
