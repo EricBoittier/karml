@@ -175,8 +175,9 @@ def run_vpt2(
     exclude_modes : extra 0-based mode indices to treat harmonically (e.g. methyl torsions).
     low_freq_flag : modes below this (cm^-1) are flagged as large-amplitude.
     """
-    from .providers import KarmlCheckpointProvider
+    from .providers import KarmlCheckpointProvider, require_x64
 
+    require_x64()
     t_start = time.perf_counter()
     if xyz is not None:
         from ase.io import read

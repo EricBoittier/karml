@@ -383,6 +383,8 @@ karml = [
     "cli/run/*.example.yaml",
     "cli/run/presets/*.yaml",
     "cli/misc/*.example.yaml",
+    # BSD-3-Clause notice for the pyVPT2-derived algebra in karml/vpt2/algebra.py
+    "vpt2/LICENSE-pyvpt2",
 ]
 pycharmm = ["README.md", "LICENSE"]
 

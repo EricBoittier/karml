@@ -17,7 +17,7 @@ Port notice: the chi_ij / G0 expressions, the Fermi-resonance detection
 denominators and the polyad (GVPT2) solver are translated from pyvpt2
 (https://github.com/philipmnel/pyvpt2, files ``pyvpt2/vpt2.py`` and
 ``pyvpt2/fermi_solver.py``, commit ab6b5b8d), Copyright 2021-2024 Philip Nelson,
-BSD 3-Clause licence; see THIRD_PARTY_NOTICES.md. The loops were rewritten as
+BSD 3-Clause licence; see LICENSE-pyvpt2 in this directory and THIRD_PARTY_NOTICES.md. The loops were rewritten as
 masked array expressions; degenerate (linear/symmetric-top) modes are not
 handled here.
 """
@@ -188,6 +188,9 @@ def vpt2_algebra(
     fermi : deperturb the resonant terms (DVPT2), as pyvpt2's ``FERMI=True``.
     gvpt2 : additionally diagonalise the Fermi polyads (pyvpt2's ``GVPT2=True``).
     """
+    from .providers import require_x64
+
+    require_x64()
     omega = np.asarray(omega_cm, dtype=np.float64)
     n = omega.size
     act = np.ones(n, dtype=bool) if active is None else np.asarray(active, dtype=bool)

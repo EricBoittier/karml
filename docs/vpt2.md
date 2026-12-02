@@ -63,7 +63,7 @@ runs an analytic water-like model and, given a checkpoint, a real molecule.
 | masses | most-abundant isotope (as Gaussian, CFOUR, Psi4/pyvpt2); `--masses average` matches ORCA's default |
 | φ_ijk, φ_iijj, x_ij, frequencies, ZPE | cm⁻¹ (reduced dimensionless normal coordinates, Watson Hamiltonian) |
 
-- **Float64 is required.** `run_vpt2` raises if `jax_enable_x64` is off.
+- **Float64 is required.** `run_vpt2`, `vpt2_algebra` and the JAX providers raise if `jax_enable_x64` is off.
 - **PhysNet float32 layers.** PhysNet's `Dense` layers hard-code `dtype=float32`. The checkpoint provider switches
   the module dtype to float64 while tracing and casts all parameters to float64. Without this, the energy is
   float32-rounded and finite-difference checks fail at the 1e-4 level.
@@ -100,15 +100,25 @@ It differs by 0.1 cm⁻¹ for DCM (one Fermi resonance) and by up to 2 cm⁻¹ f
   - Converge the SCF tightly; PySCFProvider uses `conv_tol` 1e-11.
   - `force_field["max_cubic_route_diff_Eh"]` reports the disagreement between the independent finite-difference
     routes to the same φ_ijk (pyvpt2's `check_cubic`).
-  - For the ML models, FD of exact Hessians at δ = 0.05 differs from exact autodiff by ≤ 0.21 cm⁻¹ in the
-    fundamentals and ≤ 0.17 cm⁻¹ in x_ij. Gaussian's FD on the same ML PES differs by ≤ 0.8 cm⁻¹.
+  - For the ML models, FD of exact Hessians converges to exact autodiff as δ² (table below). At δ = 0.05 the
+    differences are ≤ 0.21 cm⁻¹ in the fundamentals and ≤ 0.17 cm⁻¹ in x_ij. The largest errors are in φ_iiii of
+    the C–H stretches.
+
+| δ (reduced) | DCM max Δν | DCM max Δx_ij | DCM max Δφ_iijj | ACO max Δν | ACO max Δx_ij | ACO max Δφ_iijj |
+|---|---|---|---|---|---|---|
+| 0.1 | 0.846 | 0.695 | 4.01 | 0.405 | 0.335 | 0.92 |
+| 0.05 | 0.212 | 0.174 | 1.00 | 0.101 | 0.084 | 0.23 |
+| 0.025 | 0.053 | 0.044 | 0.25 | 0.025 | 0.021 | 0.06 |
+| 0.0125 | 0.013 | 0.011 | 0.06 | 0.006 | 0.005 | 0.01 |
+
+Differences (cm⁻¹) of FD-of-exact-Hessians from exact autodiff on the ML PES (prod s1; ACO with torsions excluded). The error falls by 4× per halving of δ (O(δ²) truncation).
 - **ML higher derivatives.** The models are trained on energies and forces, so harmonic frequencies can match MP2
   closely while cubic and quartic constants are less constrained. The seed spread of the VPT2 fundamentals below
   (up to 40 cm⁻¹ for C–H stretches) is a direct measure of this.
 
 ## Validation
 
-Three independent checks, plus the exact Morse-oscillator test in `tests/unit/test_vpt2.py`.
+Four checks, plus the exact Morse-oscillator test in `tests/unit/test_vpt2.py`.
 
 1. **Shared force field through pyvpt2's own algebra.**
    - pyvpt2 (commit ab6b5b8d) imports Psi4 at module level. Instead of installing Psi4, karml force fields were fed to
@@ -133,6 +143,8 @@ All differences in cm⁻¹ (Fermi count: type 1 + 2 × type 2 entries).
      karml's exact-derivative path against Gaussian's FD of the same PES.
    - In (b) the residual is the 5-decimal printing of Gaussian's constants.
    - Gaussian and karml detect the same resonance (2ν(CH₂ scissor) ≈ ν(CH₂ s-stretch)) and give the same GVPT2 shift.
+   - The 0.8 cm⁻¹ in (c) is the size of the FD error that karml's own scheme shows at δ ≈ 0.1. Exact autodiff
+     removes it.
 
 | test | max Δω | max Δν (GVPT2) | max Δx_ij | ΔZPE |
 |---|---|---|---|---|
@@ -145,14 +157,21 @@ All differences in cm⁻¹ (Fermi count: type 1 + 2 × type 2 entries).
 
 All differences in cm⁻¹. ΔZPE is karml `zpe_vpt2` − Gaussian `ZPE(anh)`. With pyvpt2's deperturbed ZPE the (b) DCM rows differ by 0.10 cm⁻¹ instead.
 
-3. **Harmonic check.** karml's harmonic analysis of ORCA's RI-MP2 `.hess` reproduces ORCA's printed frequencies to
+3. **ORCA 6.0.1 (`! VPT2`, H₂O HF/def2-SVP).**
+   - ORCA's VPT2 module ran only as a separate job on a pre-optimised geometry: `! VPT2` with no `Opt` and no
+     `AnFreq`. Combined with `Opt` it was silently skipped.
+   - Against karml + PySCF the fundamentals agree to ≤ 0.18 cm⁻¹ and x_ij to ≤ 0.16 cm⁻¹. The residual is the
+     difference between the two programs' finite-difference Hessians and optimised geometries.
+   - ORCA's printed "zero-point ro-vibrational energy" adds a ro-vibrational correction of 3.46 cm⁻¹ in place of
+     G0, so it is 2.5 cm⁻¹ above the G0-based value (5002.07 against 4999.56 cm⁻¹). Its harmonic + anharmonic part
+     plus karml's G0 (1.01 cm⁻¹) gives 4999.62 cm⁻¹.
+4. **Harmonic check.** karml's harmonic analysis of ORCA's RI-MP2 `.hess` reproduces ORCA's printed frequencies to
    0.01 cm⁻¹ when ORCA's average masses are used.
 
 Not used:
 
-- ORCA 6.0.1 accepted a `%vpt2` block but did not run it; VPT2 is documented for ORCA 6.1.
 - SPECTRO (ntBre/spectro, a Rust translation of the Fortran code) has no licence file, so it was not built or run.
-- CFOUR, Molpro VPT2 and other licensed codes were not used.
+- CFOUR, Molpro VPT2/VCI and GAMESS VSCF were not attempted.
 
 ## Example: acetone and dichloromethane monomers (RI-MP2/def2-TZVP-trained PhysNet)
 
@@ -165,9 +184,13 @@ Setup:
   values are 0–2 cm⁻¹ lower, for example Cl modes in DCM.
 - Mode matching: ML and MP2 modes are matched by eigenvector overlap (Hungarian assignment after a Kabsch alignment).
 - Symmetry labels: C2v, with B2 symmetric in the heavy-atom plane (Shimanouchi's convention for both molecules).
-- Experimental gas-phase fundamentals: from the NIST CCCBDB listing (T. Shimanouchi, *Tables of Molecular
-  Vibrational Frequencies*, NSRDS-NBS 39, 1972); acetone torsions from Smeyers et al. (1993). They are assigned to
-  the ML modes within each irrep by frequency order.
+- Experimental fundamentals: as listed by the NIST CCCBDB (T. Shimanouchi, *Tables of Molecular Vibrational
+  Frequencies*, NSRDS-NBS 39, 1972; acetone torsions from Smeyers et al. 1993), in the CCCBDB B1/B2 convention.
+  - Shimanouchi's selected values are gas-phase IR/Raman, except acetone ν(CH₃ rock, A1) 1066 cm⁻¹ (liquid Raman)
+    and DCM 758 cm⁻¹ (liquid IR).
+  - Acetone's A2 CH₃ modes are IR and Raman inactive. Shimanouchi gives calculated values for them, shown in
+    parentheses and not used in differences.
+  - Values are assigned to the ML modes within each irrep by frequency order.
 
 Columns: "GVPT2" is the s1 model; "seed sd" is the standard deviation of GVPT2 over s0–s2. All values in cm⁻¹.
 
@@ -195,69 +218,63 @@ and the C=O stretch is unchanged (1726.7 cm⁻¹).
 
 | # | C2v | mode | RI-MP2 harm. | ML harm. | ML−MP2 | ML DVPT2 | ML GVPT2 | seed sd (GVPT2) | exp. | GVPT2−exp. | Fermi / flags |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 1 | A2 | torsion | -13.7 | 55.0 | 68.7 | 55.0 | 55.0 | 8.4 | 77 | -22.0 | harmonic only; **ML−MP2 > 20** |
-| 2 | B1 | torsion | 140.0 | 80.8 | -59.2 | 80.8 | 80.8 | 7.5 | 125 | -44.2 | harmonic only; **ML−MP2 > 20** |
+| 1 | A2 | torsion | -13.7 | 55.0 | 68.7 | 55.0 | 55.0 | 21.8 | 77 | -22.0 | harmonic only; **ML−MP2 > 20** |
+| 2 | B1 | torsion | 140.0 | 80.8 | -59.2 | 80.8 | 80.8 | 13.6 | 125 | -44.2 | harmonic only; **ML−MP2 > 20** |
 | 3 | A1 | CCC bend | 379.3 | 379.0 | -0.3 | 380.9 | 380.9 | 2.1 | 385 | -4.1 | v3+v10~v17; v3+v9~v14 |
 | 4 | B1 | CO op-bend | 488.0 | 482.4 | -5.7 | 478.5 | 478.5 | 1.3 | 484 | -5.5 |  |
 | 5 | B2 | CO ip-bend | 533.5 | 532.2 | -1.3 | 532.7 | 532.7 | 3.6 | 530 | 2.7 |  |
 | 6 | A1 | CC s-str | 805.8 | 800.7 | -5.1 | 791.3 | 791.3 | 7.8 | 777 | 14.3 |  |
-| 7 | A2 | CH3 rock | 889.8 | 891.8 | 1.9 | 864.8 | 864.8 | 8.7 | 877 | -12.2 |  |
+| 7 | A2 | CH3 rock | 889.8 | 891.8 | 1.9 | 864.8 | 864.8 | 8.7 | (877) |  |  |
 | 8 | B2 | CH3 rock | 899.7 | 904.9 | 5.2 | 886.1 | 886.1 | 9.1 | 891 | -4.9 |  |
 | 9 | A1 | CH3 rock | 1086.1 | 1085.6 | -0.5 | 1063.0 | 1063.0 | 7.1 | 1066 | -3.0 | v3+v9~v14 |
 | 10 | B1 | CH3 rock | 1121.6 | 1119.4 | -2.2 | 1090.3 | 1090.3 | 4.8 | 1091 | -0.7 | v3+v10~v17 |
 | 11 | B2 | CC a-str | 1253.7 | 1253.3 | -0.4 | 1220.8 | 1220.8 | 3.8 | 1216 | 4.8 |  |
 | 12 | A1 | CH3 s-def | 1393.6 | 1393.0 | -0.7 | 1339.1 | 1339.1 | 14.0 | 1364 | -24.9 |  |
 | 13 | B2 | CH3 s-def | 1401.5 | 1405.2 | 3.7 | 1351.9 | 1351.9 | 12.4 | 1364 | -12.1 |  |
-| 14 | A1 | CH3 d-def | 1485.8 | 1480.9 | -4.9 | 1429.7 | 1425.1 | 8.4 | 1435 | -9.9 | v3+v9~v14; MP2 overlap 0.89 |
+| 14 | A1 | CH3 d-def | 1485.8 | 1480.9 | -4.9 | 1429.7 | 1425.1 | 11.0 | 1435 | -9.9 | v3+v9~v14; MP2 overlap 0.89 |
 | 15 | B2 | CH3 d-def | 1477.5 | 1481.9 | 4.4 | 1437.0 | 1437.0 | 3.5 | 1410 | 27.0 |  |
-| 16 | A2 | CH3 d-def | 1481.0 | 1489.8 | 8.7 | 1435.7 | 1435.7 | 4.9 | 1426 | 9.7 | v16+v17~v19; MP2 overlap 0.89 |
+| 16 | A2 | CH3 d-def | 1481.0 | 1489.8 | 8.7 | 1435.7 | 1435.7 | 5.2 | (1426) |  | v16+v17~v19; MP2 overlap 0.89 |
 | 17 | B1 | CH3 d-def | 1504.8 | 1504.2 | -0.6 | 1444.7 | 1441.7 | 7.5 | 1454 | -12.3 | 2v17~v20; v16+v17~v19; v3+v10~v17 |
 | 18 | A1 | C=O str | 1766.2 | 1762.4 | -3.8 | 1726.6 | 1726.6 | 5.8 | 1731 | -4.4 |  |
 | 19 | B2 | CH3 s-str | 3067.4 | 3063.3 | -4.2 | 2989.0 | 2996.1 | 25.0 | 2937 | 59.1 | v16+v17~v19 |
 | 20 | A1 | CH3 s-str | 3072.3 | 3070.6 | -1.7 | 2988.4 | 2993.3 | 20.1 | 2937 | 56.3 | 2v17~v20 |
-| 21 | A2 | CH3 d-str | 3149.0 | 3148.9 | -0.2 | 3033.2 | 3033.2 | 8.1 | 2963 | 70.2 |  |
+| 21 | A2 | CH3 d-str | 3149.0 | 3148.9 | -0.2 | 3033.2 | 3033.2 | 8.1 | (2963) |  |  |
 | 22 | B1 | CH3 d-str | 3154.9 | 3151.7 | -3.1 | 3039.7 | 3039.7 | 12.4 | 2972 | 67.7 |  |
 | 23 | B2 | CH3 d-str | 3197.6 | 3194.6 | -3.1 | 3080.7 | 3080.7 | 11.5 | 3019 | 61.7 |  |
 | 24 | A1 | CH3 d-str | 3198.6 | 3195.6 | -3.1 | 3084.6 | 3084.6 | 13.5 | 3019 | 65.6 |  |
 
 ### Zero-point energies
 
-The DMC values are for reference only; they come from older PET-based models.
-
-| system | model | ZPE harm. | ZPE VPT2 (incl. G0) | G0 | DMC (SI, PET-based) |
-|---|---|---|---|---|---|
-| DCM, prod | s1 | 6562.7 | 6493.7 | 5.5 | 6485 ± 7 |
-| DCM, prod | s0 | 6562.6 | 6493.4 | 3.4 | 6485 ± 7 |
-| DCM, prod | s2 | 6572.2 | 6466.4 | -1.3 | 6485 ± 7 |
-| DCM, r1 | s0 | 6562.5 | 6478.8 | 1.8 | 6485 ± 7 |
-| DCM, r1 | s1 | 6562.4 | 6489.9 | 3.2 | 6485 ± 7 |
-| DCM, r1 | s2 | 6561.7 | 6486.0 | 1.6 | 6485 ± 7 |
-| ACO, all modes | s1 | 18463.6 | 18230.9 | 5.4 | 18265 ± 4 |
-| ACO, all modes | s0 | 18465.0 | 18194.6 | 7.2 | 18265 ± 4 |
-| ACO, all modes | s2 | 18501.7 | 18256.8 | 15.2 | 18265 ± 4 |
-| ACO, torsions harmonic | s1 | 18463.6 | 18254.7 | 28.5 | 18265 ± 4 |
-| ACO, torsions harmonic | s0 | 18465.0 | 18241.2 | 27.0 | 18265 ± 4 |
-| ACO, torsions harmonic | s2 | 18501.7 | 18294.2 | 34.1 | 18265 ± 4 |
+| system | model | ZPE harm. | ZPE VPT2 (incl. G0) | G0 |
+|---|---|---|---|---|
+| DCM, prod | s1 | 6562.7 | 6493.7 | 5.5 |
+| DCM, prod | s0 | 6562.6 | 6493.4 | 3.4 |
+| DCM, prod | s2 | 6572.2 | 6466.4 | -1.3 |
+| DCM, r1 | s0 | 6562.5 | 6478.8 | 1.8 |
+| DCM, r1 | s1 | 6562.4 | 6489.9 | 3.2 |
+| DCM, r1 | s2 | 6561.7 | 6486.0 | 1.6 |
+| ACO, all modes | s1 | 18463.6 | 18230.9 | 5.4 |
+| ACO, all modes | s0 | 18465.0 | 18194.6 | 7.2 |
+| ACO, all modes | s2 | 18501.7 | 18256.8 | 15.2 |
+| ACO, torsions harmonic | s1 | 18463.6 | 18254.7 | 28.5 |
+| ACO, torsions harmonic | s0 | 18465.0 | 18241.2 | 27.0 |
+| ACO, torsions harmonic | s2 | 18501.7 | 18294.2 | 34.1 |
 
 ### Timings
 
-CPU only (32-core workstation, `JAX_PLATFORMS=cpu`, float64), one process per run.
+CPU only (32-core workstation, `JAX_PLATFORMS=cpu`, float64, 8 threads), one run at a time. GPU was not timed.
 
 - Most of the `autodiff` force-field time is XLA compilation of the third- and fourth-order derivative graphs. For
   acetone, compiling the cubic and quartic terms takes 4.4 s and 7.7 s, and running them takes 0.5 s and 1.7 s.
 - `fd_hessian` uses exact JAX Hessians at 2n displaced geometries. It takes under 1 s and agrees with `autodiff` to
   ≤ 0.21 cm⁻¹.
 
-| run | optimise (s) | force field (s) | algebra (s) | total (s) |
-|---|---|---|---|---|
-| prod_dcm_f32l1t2_nall_s1_lr5e-4_600k | 8.4 | 25.2 | 0.63 | 34.2 |
-| prod_dcm_f32l1t2_nall_s0_lr5e-4_600k | 7.7 | 18.0 | 0.56 | 26.3 |
-| prod_dcm_f32l1t2_nall_s2_lr5e-4_600k | 8.2 | 20.2 | 0.39 | 28.8 |
-| prod_aco_f32l1t2_nall_s1_lr5e-4_600k_ex0-1 | 8.7 | 28.7 | 0.63 | 38.0 |
-| prod_aco_f32l1t2_nall_s0_lr5e-4_600k_ex0-1 | 8.2 | 29.1 | 0.80 | 38.2 |
-| prod_aco_f32l1t2_nall_s2_lr5e-4_600k_ex0-1 | 8.6 | 27.0 | 0.77 | 36.4 |
-| prod_dcm_f32l1t2_nall_s1_lr5e-4_600k_fd_hessian | 8.3 | 0.09 | 0.47 | 8.9 |
-| prod_aco_f32l1t2_nall_s1_lr5e-4_600k_ex0-1_fd_hessian | 8.5 | 0.88 | 0.40 | 9.8 |
+| run (prod s1) | load (s) | optimise (s) | force field (s) | algebra (s) | run_vpt2 total (s) | process wall incl. imports (s) |
+|---|---|---|---|---|---|---|
+| dcm autodiff | 1.6 | 8.4 | 18.85 | 0.39 | 27.7 | 31.1 |
+| dcm ff=fd_hessian | 1.1 | 8.0 | 0.07 | 0.38 | 8.5 | 10.9 |
+| aco exclude=0,1 | 1.0 | 8.3 | 21.22 | 0.45 | 30.0 | 32.5 |
+| aco exclude=0,1 ff=fd_hessian | 1.4 | 7.9 | 1.01 | 0.41 | 9.3 | 12.4 |
 
 ## References
 

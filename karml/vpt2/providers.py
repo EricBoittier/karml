@@ -68,6 +68,11 @@ class JaxEnergyProvider:
         if method == "fd_hessian":
             phi2, phi3, phi4, asym = fd_hessian_force_field(self.hessian, x0, T, step=step, modes=modes)
             return phi2, phi3, phi4, {"method": "fd_hessian", "step": step, "max_cubic_route_diff_Eh": asym}
+        if method == "fd_gradient":
+            from .forcefield import fd_gradient_force_field
+
+            phi3, phi4 = fd_gradient_force_field(self.gradient, x0, T, step=step, modes=modes)
+            return None, phi3, phi4, {"method": "fd_gradient", "step": step}
         raise ValueError(f"unknown force-field method {method!r}")
 
 
@@ -179,7 +184,11 @@ class KarmlCheckpointProvider(JaxEnergyProvider):
 
 
 class PySCFProvider:
-    """PySCF reference provider (CPU; gpu4pyscf is used when ``gpu=True``).
+    """PySCF reference provider (CPU) for VPT2 validation.
+
+    A direct PySCF driver rather than ``karml.interfaces.qc_backends.PySCFBackend``:
+    that backend evaluates DFT energies/gradients through gpu4pyscf batch code and has
+    no Hessian or MP2 gradient, both of which VPT2 needs.
 
     ``method``: ``"hf"``, ``"mp2"`` or a DFT functional name (e.g. ``"b3lyp"``).
     HF/DFT have analytic Hessians: the quartic force field comes from finite

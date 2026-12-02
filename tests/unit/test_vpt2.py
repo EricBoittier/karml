@@ -146,6 +146,35 @@ def test_autodiff_matches_fd_hessians():
     assert np.allclose(a.chi, b.chi, atol=0.05)
 
 
+def test_fd_gradient_matches_autodiff():
+    """The gradient-only scheme (used for PySCF MP2) reproduces the exact force field."""
+    from karml.vpt2 import run_vpt2
+
+    kw = dict(atomic_numbers=[8, 1, 1], positions_angstrom=[[0, 0, 0.07], [0, 0.76, -0.47], [0, -0.76, -0.47]], log=lambda *_: None)
+    p = _triatomic_provider()
+    a = run_vpt2(p, force_field="autodiff", **kw)
+    b = run_vpt2(p, force_field="fd_gradient", fd_step=0.02, **kw)
+    assert np.allclose(a.nu, b.nu, atol=0.1)
+    assert np.allclose(a.chi, b.chi, atol=0.1)
+    assert abs(a.zpe_vpt2 - b.zpe_vpt2) < 0.1
+
+
+@pytest.mark.slow
+def test_pyscf_provider_smoke():
+    """HF (analytic Hessians) and frozen-core MP2 (gradients only) through the PySCF provider."""
+    pytest.importorskip("pyscf")
+    from karml.vpt2 import run_vpt2
+    from karml.vpt2.providers import PySCFProvider
+
+    geom = dict(atomic_numbers=[8, 1, 1], positions_angstrom=[[0, 0, 0.117], [0, 0.757, -0.469], [0, -0.757, -0.469]], log=lambda *_: None)
+    hf = run_vpt2(PySCFProvider([8, 1, 1], "hf", "sto-3g"), gtol=1e-6, **geom)
+    mp2 = run_vpt2(PySCFProvider([8, 1, 1], "mp2", "sto-3g"), gtol=1e-5, **geom)
+    for res in (hf, mp2):
+        assert res.n_imaginary == 0 and len(res.nu) == 3
+        assert all(n < w for n, w in zip(res.nu, res.omega))  # all three fundamentals red-shifted
+    assert mp2.force_field["method"] == "fd_gradient"
+
+
 # --------------------------------------------------------------------------- algebra vs references
 
 
