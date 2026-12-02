@@ -33,41 +33,110 @@ def require_x64():
         )
 
 
+_JIT_CACHE: dict = {}
+
+
+def _jitted(energy_fn: Callable, key=None):
+    """Jitted energy/gradient/Hessian/force-field functions of ``energy_fn(params, x)``.
+
+    Cached per ``key`` (default: the function object), so several checkpoints of the
+    same architecture and molecule (e.g. training seeds) share one XLA compilation:
+    the parameters are traced arguments, not baked-in constants.
+    """
+    import jax
+    import jax.numpy as jnp
+
+    key = energy_fn if key is None else key
+    if key in _JIT_CACHE:
+        return _JIT_CACHE[key]
+
+    def ff(params, x0, T):
+        n = T.shape[1]
+        hess_q = jax.hessian(lambda q: energy_fn(params, x0 + T @ q))
+        q0 = jnp.zeros(n, dtype=x0.dtype)
+
+        def along(e):
+            # one nested forward pass per mode e: cubic row phi[e, :, :] and its derivative along e,
+            # whose diagonal is the semi-diagonal quartic phi[a, a, e, e]
+            row = lambda q: jax.jvp(hess_q, (q,), (e,))[1]
+            c, d = jax.jvp(row, (q0,), (e,))
+            return c, jnp.diagonal(d)
+
+        phi3, p4 = jax.vmap(along)(jnp.eye(n, dtype=x0.dtype))
+        return hess_q(q0), phi3, p4.T
+
+    fns = {
+        "energy": jax.jit(energy_fn),
+        "gradient": jax.jit(jax.grad(energy_fn, argnums=1)),
+        "value_and_grad": jax.jit(jax.value_and_grad(energy_fn, argnums=1)),
+        "hessian": jax.jit(jax.hessian(energy_fn, argnums=1)),
+        "force_field": jax.jit(ff),
+    }
+    _JIT_CACHE[key] = fns
+    return fns
+
+
 class JaxEnergyProvider:
-    """Exact-derivative provider around a JAX energy function ``E(x_bohr_flat) -> Eh``."""
+    """Exact-derivative provider around a JAX energy function.
+
+    ``energy_fn(x_bohr_flat) -> Eh``, or ``energy_fn(params, x)`` with ``params`` given.
+    Energy, gradient, Hessian and the normal-coordinate force field are each jitted
+    once (cached across providers that share ``cache_key``).
+    """
 
     kind = "autodiff"
 
-    def __init__(self, atomic_numbers, energy_fn: Callable, *, label: str = "jax"):
-        import jax
-
-        require_x64()
+    def __init__(self, atomic_numbers, energy_fn: Callable, *, params=None, label: str = "jax", cache_key=None,
+                 check_x64: bool = True):
+        if check_x64:
+            require_x64()
         self.atomic_numbers = np.asarray(atomic_numbers, dtype=int)
         self.label = label
-        self._e = jax.jit(energy_fn)
-        self._g = jax.jit(jax.grad(energy_fn))
-        self._h = jax.jit(jax.hessian(energy_fn))
+        if params is None:
+            f = energy_fn
+            energy_fn = lambda p, x: f(x)  # noqa: E731
+            params = ()
+        self.params = params
         self._energy_fn = energy_fn
+        self._fns = _jitted(energy_fn, cache_key)
+        self._x_dtype = np.float64
+
+    def _x(self, x):
+        return np.asarray(x, dtype=np.float64).reshape(-1)
 
     def energy(self, x):
-        return float(self._e(np.asarray(x, dtype=np.float64).reshape(-1)))
+        return float(self._fns["energy"](self.params, self._x(x)))
 
     def gradient(self, x):
-        return np.asarray(self._g(np.asarray(x, dtype=np.float64).reshape(-1)))
+        return np.asarray(self._fns["gradient"](self.params, self._x(x)), dtype=np.float64)
+
+    def value_and_grad(self, x):
+        e, g = self._fns["value_and_grad"](self.params, self._x(x))
+        return float(e), np.asarray(g, dtype=np.float64)
 
     def hessian(self, x):
-        H = np.asarray(self._h(np.asarray(x, dtype=np.float64).reshape(-1)))
+        H = np.asarray(self._fns["hessian"](self.params, self._x(x)), dtype=np.float64)
         return 0.5 * (H + H.T)
 
+    def _h(self, x):  # raw (unsymmetrised) Hessian, for tests
+        return np.asarray(self._fns["hessian"](self.params, self._x(x)))
+
     def force_field(self, x0, T, *, method: str = "autodiff", step: float = 0.05, modes=None):
-        from .forcefield import autodiff_force_field, fd_hessian_force_field
+        from .forcefield import _symmetrize3, fd_hessian_force_field
 
         if method == "autodiff":
-            phi2, phi3, phi4 = autodiff_force_field(self._energy_fn, x0, T)
-            return phi2, phi3, phi4, {"method": "autodiff"}
+            phi2, phi3, phi4 = self._fns["force_field"](self.params, self._x(x0), np.asarray(T, dtype=np.float64))
+            phi3 = _symmetrize3(np.asarray(phi3, dtype=np.float64))
+            phi4 = np.asarray(phi4, dtype=np.float64)
+            return np.asarray(phi2, dtype=np.float64), phi3, 0.5 * (phi4 + phi4.T), {"method": "autodiff"}
         if method == "fd_hessian":
             phi2, phi3, phi4, asym = fd_hessian_force_field(self.hessian, x0, T, step=step, modes=modes)
             return phi2, phi3, phi4, {"method": "fd_hessian", "step": step, "max_cubic_route_diff_Eh": asym}
+        if method == "fd_hessian_richardson":
+            from .forcefield import fd_hessian_richardson_force_field
+
+            phi2, phi3, phi4, asym = fd_hessian_richardson_force_field(self.hessian, x0, T, step=step, modes=modes)
+            return phi2, phi3, phi4, {"method": method, "step": step, "max_cubic_route_diff_Eh": asym}
         if method == "fd_gradient":
             from .forcefield import fd_gradient_force_field
 
@@ -82,58 +151,83 @@ class JaxEnergyProvider:
 
 
 @contextlib.contextmanager
-def _physnet_float64():
-    """Make PhysNet's hard-coded float32 layer dtype float64 while tracing."""
-    import jax.numpy as jnp
-
+def _physnet_dtype(dtype):
+    """Set PhysNet's module-level layer dtype (hard-coded float32) while tracing."""
     import karml.models.physnetjax.physnetjax.models.model as physnet_model
 
     old = physnet_model.DTYPE
-    physnet_model.DTYPE = jnp.float64
+    physnet_model.DTYPE = dtype
     try:
         yield
     finally:
         physnet_model.DTYPE = old
 
 
+PRECISIONS = ("float64", "mixed", "float32")
+
+
 class KarmlCheckpointProvider(JaxEnergyProvider):
     """A karml PhysNet checkpoint (portable JSON or Orbax) as an exact-derivative provider.
 
-    The model energy (eV, ``E = E_total - n E_ref``) is converted to Hartree;
-    the constant offset does not affect VPT2. All parameters are cast to
-    float64 and PhysNet's layer dtype is switched to float64 during tracing.
-    The ZBL term stays float32 inside its 0.6 A switching window; it is
-    exactly zero for all pair distances beyond ``zbl_cutoff`` (checked).
+    The model energy (eV, ``E = E_total - n E_ref``) is converted to Hartree; the
+    constant offset does not affect VPT2.
+
+    ``precision``:
+
+    * ``"float64"`` (default): parameters cast to float64 and PhysNet's hard-coded
+      float32 ``Dense``/``Embed`` dtype switched to float64 while tracing.
+    * ``"mixed"``: float64 coordinates and parameters, but PhysNet's float32 layers
+      left as they are (karml's normal inference setting).
+    * ``"float32"``: parameters, coordinates and layers in float32. With
+      ``jax_enable_x64`` on, some constants inside e3x/PhysNet still promote part of
+      the graph to float64; with x64 off the model runs fully in float32. Results are
+      returned as float64 NumPy arrays either way.
+
+    The ZBL term keeps float32 inside its 0.6 A switching window; it is exactly
+    zero for all pair distances beyond ``zbl_cutoff`` (checked).
+
+    Providers built from checkpoints with the same architecture, molecule and
+    precision share one compilation (parameters are traced arguments).
     """
 
-    def __init__(self, checkpoint, atomic_numbers, *, use_ema: bool = True):
+    def __init__(self, checkpoint, atomic_numbers, *, use_ema: bool = True, precision: str = "float64"):
+        import json
+
         import jax
         import jax.numpy as jnp
 
-        require_x64()
+        if precision not in PRECISIONS:
+            raise ValueError(f"precision must be one of {PRECISIONS}")
+        if precision != "float32":
+            require_x64()
         from karml.cli.misc.physnet_evaluate import _load_physnet_checkpoint
 
         z = np.asarray(atomic_numbers, dtype=int)
         n = int(z.size)
         path, params, model = _load_physnet_checkpoint(Path(checkpoint), n, use_ema=use_ema)
+        pdt = jnp.float32 if precision == "float32" else jnp.float64
         params = jax.tree_util.tree_map(
-            lambda a: jnp.asarray(a, jnp.float64) if jnp.issubdtype(jnp.asarray(a).dtype, jnp.floating) else a,
+            lambda a: jnp.asarray(a, pdt) if jnp.issubdtype(jnp.asarray(a).dtype, jnp.floating) else a,
             params,
         )
+        cdt = jnp.float32 if precision == "float32" else jnp.float64
         ii, jj = np.nonzero(~np.eye(n, dtype=bool))
         dst, src = jnp.asarray(ii), jnp.asarray(jj)
         zj = jnp.asarray(z)
         seg = jnp.zeros(n, dtype=jnp.int32)
-        bmask = jnp.ones(ii.size, dtype=jnp.float64)
-        amask = jnp.ones(n, dtype=jnp.float64)
+        bmask = jnp.ones(ii.size, dtype=cdt)
+        amask = jnp.ones(n, dtype=cdt)
         self.checkpoint = str(path)
         self.model = model
+        self.precision = precision
         self.zbl_cutoff = float(getattr(model, "zbl_cutoff", 0.0) or 0.0) if getattr(model, "zbl", False) else 0.0
+        to_ang = jnp.asarray(BOHR_TO_ANGSTROM, cdt)
+        ev_to_ha = jnp.asarray(EV_TO_HARTREE, cdt)
 
-        def energy_fn(x_bohr):
-            r = (x_bohr * BOHR_TO_ANGSTROM).reshape(n, 3)
+        def energy_fn(p, x_bohr):
+            r = (x_bohr.astype(cdt) * to_ang).reshape(n, 3)
             out = model.apply(
-                params,
+                p,
                 atomic_numbers=zj,
                 positions=r,
                 dst_idx=dst,
@@ -144,11 +238,17 @@ class KarmlCheckpointProvider(JaxEnergyProvider):
                 atom_mask=amask,
                 compute_forces=False,
             )
-            return jnp.sum(out["energy"]) * EV_TO_HARTREE
+            return (jnp.sum(out["energy"]) * ev_to_ha).astype(jnp.float64)
 
-        self._dtype_ctx = _physnet_float64
-        with _physnet_float64():
-            super().__init__(z, energy_fn, label=f"karml:{Path(checkpoint).name}")
+        try:
+            arch = json.dumps(model.return_attributes(), sort_keys=True, default=str)
+        except Exception:  # pragma: no cover - unusual model classes
+            arch = str(id(model))
+        key = ("karml-physnet", arch, tuple(z.tolist()), precision)
+        self._layer_dtype = jnp.float32 if precision in ("mixed", "float32") else jnp.float64
+        super().__init__(
+            z, energy_fn, params=params, label=f"karml:{Path(checkpoint).name}", cache_key=key, check_x64=precision != "float32"
+        )
 
     def _check_zbl(self, x):
         if self.zbl_cutoff <= 0:
@@ -159,22 +259,30 @@ class KarmlCheckpointProvider(JaxEnergyProvider):
             raise RuntimeError(f"pair distance {d.min():.3f} A inside the float32 ZBL window")
 
     def energy(self, x):
-        with self._dtype_ctx():
+        with _physnet_dtype(self._layer_dtype):
             return super().energy(x)
 
     def gradient(self, x):
         self._check_zbl(x)
-        with self._dtype_ctx():
+        with _physnet_dtype(self._layer_dtype):
             return super().gradient(x)
+
+    def value_and_grad(self, x):
+        with _physnet_dtype(self._layer_dtype):
+            return super().value_and_grad(x)
 
     def hessian(self, x):
         self._check_zbl(x)
-        with self._dtype_ctx():
+        with _physnet_dtype(self._layer_dtype):
             return super().hessian(x)
+
+    def _h(self, x):
+        with _physnet_dtype(self._layer_dtype):
+            return super()._h(x)
 
     def force_field(self, x0, T, **kw):
         self._check_zbl(x0)
-        with self._dtype_ctx():
+        with _physnet_dtype(self._layer_dtype):
             return super().force_field(x0, T, **kw)
 
 

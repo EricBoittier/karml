@@ -175,6 +175,56 @@ def test_pyscf_provider_smoke():
     assert mp2.force_field["method"] == "fd_gradient"
 
 
+def test_default_force_field_matches_autodiff():
+    """The default for JAX providers (Richardson FD of exact Hessians) reproduces exact autodiff."""
+    from karml.vpt2 import run_vpt2
+
+    kw = dict(atomic_numbers=[8, 1, 1], positions_angstrom=[[0, 0, 0.07], [0, 0.76, -0.47], [0, -0.76, -0.47]], log=lambda *_: None)
+    p = _triatomic_provider()
+    a = run_vpt2(p, force_field="autodiff", **kw)
+    b = run_vpt2(p, **kw)
+    assert b.force_field["method"] == "fd_hessian_richardson"
+    assert np.allclose(a.nu, b.nu, atol=1e-3) and np.allclose(a.chi, b.chi, atol=1e-3)
+    assert abs(a.zpe_vpt2 - b.zpe_vpt2) < 1e-3
+
+
+def test_precision_guard():
+    """Guards the precision choice (see docs/vpt2.md, precision study).
+
+    float64 is the default model precision. float32 model evaluation is adequate for exact autodiff
+    (sub-0.05 cm^-1 here; <0.02 cm^-1 for the ACO/DCM PhysNet models) but not for finite differences of
+    Hessians, where float32 rounding is amplified by 1/step^2.
+    """
+    import inspect
+
+    import jax.numpy as jnp
+
+    from karml.vpt2 import vpt2_algebra
+    from karml.vpt2.harmonic import harmonic_analysis
+    from karml.vpt2.providers import JaxEnergyProvider, KarmlCheckpointProvider
+    from karml.vpt2.units import HARTREE_TO_WAVENUMBER as W
+    from karml.vpt2.units import masses_for
+
+    assert inspect.signature(KarmlCheckpointProvider).parameters["precision"].default == "float64"
+    p64 = _triatomic_provider()
+    p32 = JaxEnergyProvider([8, 1, 1], lambda x: p64._energy_fn((), x.astype(jnp.float32)).astype(jnp.float32).astype(jnp.float64))
+    x = np.array([0.0, 0.0, 0.1323, 0.0, 1.4362, -0.8863, 0.0, -1.4362, -0.8863])
+    from karml.vpt2 import optimize_geometry
+
+    x, _ = optimize_geometry(p64, x, masses_for([8, 1, 1]), log=lambda *_: None)
+    h = harmonic_analysis(x, p64.hessian(x), masses_for([8, 1, 1]))
+    T = np.kron(np.eye(3), h.rotation).T @ h.T
+
+    def nu(p, method, step=0.05):
+        _, p3, p4, _ = p.force_field(x, T, method=method, step=step)
+        return vpt2_algebra(h.omega_cm, p3 * W, p4 * W, h.B_cm, h.zeta).nu
+
+    ref = nu(p64, "autodiff")
+    assert np.abs(nu(p32, "autodiff") - ref).max() < 0.05
+    assert np.abs(nu(p64, "fd_hessian_richardson") - ref).max() < 1e-3
+    assert np.abs(nu(p32, "fd_hessian", 0.0125) - ref).max() > 10 * np.abs(nu(p64, "fd_hessian", 0.0125) - ref).max()
+
+
 # --------------------------------------------------------------------------- algebra vs references
 
 

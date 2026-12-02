@@ -27,11 +27,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--gtol", type=float, default=1e-8, help="target max |gradient| (Eh/bohr), default 1e-8")
     p.add_argument(
         "--force-field",
-        choices=["autodiff", "fd_hessian", "fd_gradient"],
+        choices=["fd_hessian_richardson", "autodiff", "fd_hessian", "fd_gradient"],
         default=None,
-        help="cubic/quartic constants: exact autodiff (ML default) or finite differences along normal modes",
+        help="cubic/quartic constants. ML default: fd_hessian_richardson (FD of exact float64 Hessians, Richardson-extrapolated, <1e-4 cm^-1 from exact autodiff); autodiff: exact, slower cold start",
     )
     p.add_argument("--fd-step", type=float, default=0.05, help="finite-difference step in reduced normal coordinates (0.05)")
+    p.add_argument(
+        "--precision",
+        choices=["float64", "mixed", "float32"],
+        default="float64",
+        help="ML model evaluation precision (default float64; float32 is adequate only with --force-field autodiff)",
+    )
     p.add_argument("--masses", choices=["isotope", "average"], default="isotope")
     p.add_argument("--exclude-below", type=float, default=1.0, help="treat modes below this (cm^-1) harmonically")
     p.add_argument("--exclude-modes", default="", help="comma-separated 1-based modes to treat harmonically (e.g. torsions)")
@@ -56,7 +62,7 @@ def main(argv: list[str] | None = None) -> int:
     atoms = read(args.xyz, index=0)
     z = atoms.get_atomic_numbers()
     if args.checkpoint:
-        provider = KarmlCheckpointProvider(args.checkpoint, z)
+        provider = KarmlCheckpointProvider(args.checkpoint, z, precision=args.precision)
     else:
         method, _, basis = args.pyscf.partition("/")
         provider = PySCFProvider(z, method, basis or "def2-svp")

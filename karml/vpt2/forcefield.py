@@ -17,57 +17,22 @@ from __future__ import annotations
 
 from typing import Callable
 
-import jax
-import jax.numpy as jnp
 import numpy as np
 
 
-def autodiff_force_field(energy_fn: Callable, x0_bohr, T, *, chunk: int | None = None):
-    """Exact (phi2, phi3, phi4_iijj) in Hartree from autodiff of ``energy_fn``.
+def autodiff_force_field(energy_fn: Callable, x0_bohr, T):
+    """Exact (phi2, phi3, phi4_iijj) in Hartree from autodiff of ``energy_fn(x_bohr_flat) -> Eh``.
 
-    ``energy_fn`` maps a flat (3N,) float64 array in bohr to a scalar in Hartree.
-    ``T`` is (3N, n) bohr per unit dimensionless coordinate.
+    ``T`` is (3N, n) bohr per unit dimensionless coordinate. One nested forward-mode
+    pass per normal mode (vmapped) gives the cubic row phi[e, :, :] and the
+    semi-diagonal quartic phi[:, :, e, e]; no Cartesian 3rd/4th-order tensors are formed.
+    For repeated use, prefer :class:`karml.vpt2.providers.JaxEnergyProvider`, which caches the compilation.
     """
-    x0 = jnp.asarray(np.asarray(x0_bohr, dtype=np.float64).reshape(-1))
-    Tj = jnp.asarray(np.asarray(T, dtype=np.float64))
-    n = Tj.shape[1]
+    from .providers import JaxEnergyProvider
 
-    def eq(q):
-        return energy_fn(x0 + Tj @ q)
-
-    hess_q = jax.hessian(eq)
-    q0 = jnp.zeros(n, dtype=jnp.float64)
-
-    phi2 = jax.jit(hess_q)(q0)
-
-    def cubic_row(e):
-        # d/dq_e of the q-Hessian: phi3[e, :, :]
-        return jax.jvp(hess_q, (q0,), (e,))[1]
-
-    def quartic_col(e):
-        # second directional derivative of diag(H(q)) along e: phi_{jj ee} for all j
-        def diag_h(q):
-            return jnp.diagonal(hess_q(q))
-
-        def d1(q):
-            return jax.jvp(diag_h, (q,), (e,))[1]
-
-        return jax.jvp(d1, (q0,), (e,))[1]
-
-    eye = jnp.eye(n, dtype=jnp.float64)
-    cubic = jax.jit(jax.vmap(cubic_row))
-    quartic = jax.jit(jax.vmap(quartic_col))
-    if chunk is None or chunk >= n:
-        phi3 = cubic(eye)
-        phi4 = quartic(eye).T  # [j, e] = phi_jjee
-    else:
-        phi3 = jnp.concatenate([cubic(eye[s : s + chunk]) for s in range(0, n, chunk)])
-        phi4 = jnp.concatenate([quartic(eye[s : s + chunk]) for s in range(0, n, chunk)]).T
-    phi3 = np.asarray(phi3)
-    phi4 = np.asarray(phi4)
-    phi3 = _symmetrize3(phi3)
-    phi4 = 0.5 * (phi4 + phi4.T)
-    return np.asarray(phi2), phi3, phi4
+    p = JaxEnergyProvider(np.zeros(np.asarray(T).shape[0] // 3, dtype=int), energy_fn, label="autodiff")
+    phi2, phi3, phi4, _ = p.force_field(x0_bohr, T, method="autodiff")
+    return phi2, phi3, phi4
 
 
 def _symmetrize3(phi3):
@@ -75,6 +40,19 @@ def _symmetrize3(phi3):
     for perm in ((0, 1, 2), (0, 2, 1), (1, 0, 2), (1, 2, 0), (2, 0, 1), (2, 1, 0)):
         out += np.transpose(phi3, perm)
     return out / 6.0
+
+
+def fd_hessian_richardson_force_field(hessian_fn: Callable, x0_bohr, T, *, step: float = 0.025, modes=None, hessian0=None):
+    """Richardson-extrapolated FD of Hessians: (4 F(step/2) - F(step)) / 3, error O(step^4).
+
+    4 n Hessians. With exact float64 Hessians (JAX autodiff) this reproduces the exact
+    autodiff force field to ~1e-4 cm^-1 without compiling third/fourth-derivative graphs.
+    Returns (phi2, phi3, phi4_iijj, max_asym) like :func:`fd_hessian_force_field`.
+    """
+    H0 = hessian_fn(np.asarray(x0_bohr, dtype=np.float64).reshape(-1)) if hessian0 is None else hessian0
+    p2, a3, a4, s1 = fd_hessian_force_field(hessian_fn, x0_bohr, T, step=step, modes=modes, hessian0=H0)
+    _, b3, b4, s2 = fd_hessian_force_field(hessian_fn, x0_bohr, T, step=0.5 * step, modes=modes, hessian0=H0)
+    return p2, (4.0 * b3 - a3) / 3.0, (4.0 * b4 - a4) / 3.0, max(s1, s2)
 
 
 def fd_hessian_force_field(hessian_fn: Callable, x0_bohr, T, *, step: float = 0.05, modes=None, hessian0=None):

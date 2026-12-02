@@ -114,10 +114,14 @@ def optimize_geometry(provider, x0_bohr, masses_amu, *, gtol=1e-8, maxiter=2000,
     x = np.asarray(x0_bohr, dtype=np.float64).reshape(-1)
     info = {"bfgs_iterations": 0, "newton_iterations": 0}
     if bfgs:
+        if hasattr(provider, "value_and_grad"):
+            fun, jac = provider.value_and_grad, True
+        else:
+            fun, jac = (lambda v: provider.energy(v)), (lambda v: provider.gradient(v))
         res = minimize(
-            lambda v: provider.energy(v),
+            fun,
             x,
-            jac=lambda v: provider.gradient(v),
+            jac=jac,
             method="BFGS",
             options={"gtol": gtol * 10, "maxiter": maxiter},
         )
@@ -169,7 +173,10 @@ def run_vpt2(
         karml PhysNet checkpoint (portable JSON / Orbax), loaded with float64 autodiff.
     xyz : path of an XYZ file (first frame); or pass ``atomic_numbers`` + ``positions_angstrom``.
     masses : ``"isotope"`` (default; most abundant isotopes as Gaussian/CFOUR/Psi4), ``"average"`` or an array.
-    force_field : ``"autodiff"`` (default for JAX providers), ``"fd_hessian"`` or ``"fd_gradient"``.
+    force_field : ``"fd_hessian_richardson"`` (default for JAX providers: Richardson-extrapolated finite
+        differences of exact float64 Hessians, error O(step^4), < 1e-4 cm^-1 at step 0.05), ``"autodiff"``
+        (exact; compiles 3rd/4th-derivative graphs once per model architecture), ``"fd_hessian"`` or
+        ``"fd_gradient"`` (defaults for PySCF HF/DFT and MP2).
     exclude_below : harmonic frequency (cm^-1) below which modes, including imaginary ones, are
         treated harmonically and decoupled (pyvpt2's VPT2_OMEGA_THRESH; default 1).
     exclude_modes : extra 0-based mode indices to treat harmonically (e.g. methyl torsions).
@@ -219,7 +226,10 @@ def run_vpt2(
     low = [int(i) for i in np.nonzero(omega < low_freq_flag)[0]]
 
     t = time.perf_counter()
-    ff_method = force_field or ("autodiff" if getattr(provider, "kind", "") == "autodiff" else None)
+    # JAX providers: Richardson-extrapolated FD of exact float64 Hessians is the default. It matches exact
+    # autodiff to <1e-4 cm^-1 and skips compiling 3rd/4th-derivative graphs (2-3x faster for a single cold run);
+    # "autodiff" is faster when one compiled model is reused (e.g. several seeds in one process).
+    ff_method = force_field or ("fd_hessian_richardson" if getattr(provider, "kind", "") == "autodiff" else None)
     kwargs = {"step": fd_step}
     if ff_method is not None:
         kwargs["method"] = ff_method
