@@ -118,3 +118,11 @@ def test_descriptor_permutation_invariant_with_z():
     Rp = R[[0, 2, 1, 4, 3]]
     np.testing.assert_allclose(inverse_distance_descriptor(R, Z), inverse_distance_descriptor(Rp, Z))
     assert not np.allclose(inverse_distance_descriptor(R), inverse_distance_descriptor(Rp))
+
+
+def test_ipi_reader_bare_unit_comment(tmp_path):
+    """Older i-PI comments carry a bare ``{atomic_unit}`` before ``cell{...}``."""
+    (tmp_path / "t.pos_0.xyz").write_text(
+        "1\n# CELL(abcABC): 1 1 1 90 90 90  {atomic_unit}  cell{atomic_unit}\nO 0.0 1.0 2.0\n")
+    X, _ = pb.read_ipi_beads([tmp_path / "t.pos_0.xyz"])
+    assert X[0, 0, 0, 2] == pytest.approx(2.0 * pb.BOHR_A)

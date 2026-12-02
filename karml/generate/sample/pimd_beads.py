@@ -243,7 +243,7 @@ def harmonic_kinetic_quantum(k_spring: float, mass: float, T: float, dof: int = 
 # --------------------------------------------------------------------------- i-PI input
 
 
-_UNIT_RE = re.compile(r"positions\{(\w+)\}")
+_UNIT_RE = re.compile(r"(\w*)\{(\w+)\}")
 
 
 def read_ipi_xyz(path: str | Path) -> tuple[np.ndarray, list[str]]:
@@ -256,8 +256,9 @@ def read_ipi_xyz(path: str | Path) -> tuple[np.ndarray, list[str]]:
                 break
             n = int(line)
             comment = fh.readline()
-            m = _UNIT_RE.search(comment)
-            scale = BOHR_A if (m and m.group(1) in ("atomic_unit", "bohr")) else 1.0
+            # first "<quantity>{unit}" that is not the cell's (i-PI: "positions{angstrom}  cell{atomic_unit}")
+            units = [u for q, u in _UNIT_RE.findall(comment) if q != "cell"]
+            scale = BOHR_A if (units and units[0] in ("atomic_unit", "bohr")) else 1.0
             rows = [fh.readline().split() for _ in range(n)]
             syms = [r[0] for r in rows]
             frames.append(np.array([[float(x) for x in r[1:4]] for r in rows]) * scale)
