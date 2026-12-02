@@ -639,6 +639,17 @@ def build_parser() -> argparse.ArgumentParser:
             "(e.g. 1.12). Padded slots cost full PhysNet work. 0 = off (default)."
         ),
     )
+    p.add_argument(
+        "--ml-pair-criterion",
+        dest="ml_pair_criterion",
+        choices=("com", "dmin"),
+        default=None,
+        help=(
+            "Sparse ML dimer set: 'com' (default) = centroid distance < mm_switch_on; 'dmin' = also require the "
+            "minimum A-B atom distance < the model cutoff (E_int is exactly zero otherwise, any number of message "
+            "passes). Same as KARML_ML_PAIR_CRITERION. Refused for models with learned charges / EFA."
+        ),
+    )
     p.add_argument("--jaxmd-block-steps", dest="jaxmd_block_steps", type=int, default=0,
                    help="Fast path: MD steps per jitted call (default: --steps-per-recording).")
     p.add_argument("--jaxmd-dense-stride", dest="jaxmd_dense_stride", type=int, default=0,
@@ -1265,6 +1276,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     effective_skin = float(max(0.0, args.jax_md_skin_distance))
 
+    if getattr(args, "ml_pair_criterion", None):
+        os.environ["KARML_ML_PAIR_CRITERION"] = str(args.ml_pair_criterion)
     _cap_auto = float(getattr(args, "ml_dimer_cap_auto", 0.0) or 0.0)
     if _cap_auto > 0.0 and not free_space:
         from karml.interfaces.pycharmmInterface.mlpot.mlpot_sparse_dimer_policy import (
@@ -1315,6 +1328,18 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[ml-cap] contact-switched pairs (heavy contact < contact_on): {_n_contact}; COM-switched: {_n_com}", flush=True)
         else:
             _n_act = count_dimers_within(atoms.get_positions(), monomer_offsets, float(L), _r_act, radius_by_size=_rbs)
+            from karml.interfaces.pycharmmInterface.mlpot.ml_pair_criterion import (
+                count_active_dimers,
+                receptive_cutoff_from_checkpoint,
+                resolve_ml_pair_criterion,
+            )
+            if resolve_ml_pair_criterion() == "dmin" and _rbs is None:
+                _rc = receptive_cutoff_from_checkpoint(getattr(args, "checkpoint", None))
+                if _rc is not None:
+                    _n_com = _n_act
+                    _n_act = count_active_dimers(atoms.get_positions(), monomer_offsets, float(L), _r_act, _rc)
+                    print(f"[ml-cap] ml-pair-criterion dmin (r_c {_rc:.2f} A): {_n_act} of {_n_com} COM-active dimers "
+                          f"have d_min < r_c", flush=True)
         _n_tot = n_molecules * (n_molecules - 1) // 2
         _sol = os.environ.get("KARML_ML_SOLUTE", "").strip()
         if _sol:
