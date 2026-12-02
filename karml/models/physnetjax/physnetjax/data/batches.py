@@ -6,7 +6,12 @@ import jax.numpy as jnp
 import os
 import numpy as np
 from ase.units import Bohr, Hartree
-from karml.utils.rotations import rotate_batched_vectors, sample_random_rotations
+from karml.utils.rotations import (
+    is_quadrupole_label,
+    rotate_batched_quadrupoles,
+    rotate_batched_vectors,
+    sample_random_rotations,
+)
 
 # Constants
 HARTREE_PER_BOHR_TO_EV_PER_ANGSTROM = Hartree / Bohr
@@ -108,6 +113,8 @@ def prepare_batches_one(
                 ).reshape(batch_size * num_atoms, 3)
             if "D" in dict_ and dict_["D"].ndim == 2 and dict_["D"].shape[-1] == 3:
                 dict_["D"] = rotate_batched_vectors(dict_["D"], rotations)
+            if "Q" in dict_ and is_quadrupole_label(dict_["Q"]):
+                dict_["Q"] = rotate_batched_quadrupoles(dict_["Q"], rotations)
 
         good_indices = []
         for i, nat in enumerate(dict_["N"]):
@@ -260,6 +267,8 @@ def prepare_batches_jit(
                 ).reshape(batch_size * num_atoms, 3)
             if "D" in batch and batch["D"].ndim == 2 and batch["D"].shape[-1] == 3:
                 batch["D"] = rotate_batched_vectors(batch["D"], rotations)
+            if "Q" in batch and is_quadrupole_label(batch["Q"]):
+                batch["Q"] = rotate_batched_quadrupoles(batch["Q"], rotations)
 
         # Compute good_indices (mask for valid atom pairs)
         # Vectorized approach: We know N is shape (batch_size,)
@@ -513,6 +522,8 @@ def prepare_batches_advanced_minibatching(
                 d_arr = jnp.asarray(batch["D"])
                 if d_arr.ndim == 2 and d_arr.shape[-1] == 3:
                     batch["D"] = np.asarray(rotate_batched_vectors(d_arr, rotations))
+            if "Q" in batch and is_quadrupole_label(batch["Q"]):
+                batch["Q"] = np.asarray(rotate_batched_quadrupoles(jnp.asarray(batch["Q"]), rotations))
         output.append(batch)
 
     return output
@@ -638,6 +649,10 @@ def prepare_batches_fast(
                     stacked["D"][step] = np.asarray(
                         rotate_batched_vectors(d, rotations)
                     )
+            if "Q" in stacked and is_quadrupole_label(stacked["Q"][step]):
+                stacked["Q"][step] = np.asarray(
+                    rotate_batched_quadrupoles(stacked["Q"][step], rotations)
+                )
 
     n_batch = stacked["N"]
     expanded_n = n_batch[:, :, None] + offsets_np[None, :, None]
