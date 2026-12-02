@@ -43,7 +43,7 @@ def main(r):
     with open(rd / "config.yaml", "w") as f:
         yaml.safe_dump(cfg, f, sort_keys=False)
     info = dict(r, host=socket.gethostname(), cuda=os.environ.get("CUDA_VISIBLE_DEVICES"),
-                slurm=os.environ.get("SLURM_JOB_ID"), start=time.strftime("%F %T"),
+                slurm=os.environ.get("SLURM_JOB_ID"), start=time.strftime("%F %T"), E_ref_ev=__import__("scalecommon").eref_for_run(r["id"], r["mol"]),
                 git=subprocess.run(["git", "-C", str(CODE), "rev-parse", "--short", "HEAD"], capture_output=True,
                                    text=True).stdout.strip())
     json.dump(info, open(rd / "run.json", "w"), indent=1)

@@ -145,11 +145,11 @@ the deployed model, and it must be the same in every file trained or evaluated t
 | | E_ref | rule |
 |---|---|---|
 | ACO | −192.761510943 Ha (−5245.30788 eV) | **MP2 relaxed monomer** (ORCA TightOpt at the reference level) |
-| DCM | −958.603169003 Ha (−26084.92085 eV) | lowest train-monomer E_total, a placeholder until the MP2 relaxed monomer is in |
+| DCM | −958.603746698537 Ha (−26084.93657 eV) | **MP2 relaxed monomer** (ORCA 6.1.0 TightOpt + NumFreq) |
 
 The earlier transfer runs used E_ref = median(E_total − E_PET-student) over the train monomers. That put the PET
-student's zero into the MP2 labels. The two conventions differ by 0.29 kcal/mol (ACO) and 0.24 kcal/mol (DCM) per
-monomer. `prepare_scaling_data.py` rebuilds `E` from `E_total` and records both values in `data/meta.json`:
+student's zero into the MP2 labels. The MP2 relaxed monomers lie 0.29 kcal/mol (ACO) and 0.12 kcal/mol (DCM) below
+those PET-derived zeros, and 1.46 kcal/mol (ACO) and 0.36 kcal/mol (DCM) below the lowest train monomer. `prepare_scaling_data.py` rebuilds `E` from `E_total` and records both values in `data/meta.json`:
 
 ```bash
 $PY $REPO/examples/mp2_acodcm/scripts/prepare_scaling_data.py
@@ -157,8 +157,8 @@ $PY $REPO/examples/mp2_acodcm/scripts/prepare_scaling_data.py
 #  -> work_mp2_acodcm/subsets/{mol}_s{seed}_n{N}.npz, index.json   (section 5)
 ```
 
-When the DCM relaxed-monomer energy arrives, set it in the script and re-run it. Retraining is not required for E_int
-or forces; the per-element energy bias absorbs a constant shift within a few hundred steps of fine-tuning.
+If a checkpoint was trained under a different E_ref, record that value in `data/eref_by_run.json`.
+`eval_run.py` then shifts the test labels to that run's convention by n_mol·ΔE_ref. Forces and E_int are unaffected.
 
 ### 2.4 New labels: liquid test set and active-learning rounds
 

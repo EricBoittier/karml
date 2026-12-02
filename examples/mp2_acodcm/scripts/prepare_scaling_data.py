@@ -18,10 +18,18 @@ HERE = Path(os.environ.get("MP2_ACODCM_WORK", Path.cwd() / "work_mp2_acodcm")).r
 # July RI-MP2 split files (R, Z, N, F, E_total, kind, r_com, src_index, source) + meta.json
 SRC = Path(os.environ.get("MP2_ACODCM_SRC", "/mmhome/boittier/home/metatomic-runs/training/acodcm_mp2/data"))
 HA = 27.211386  # eV per hartree (same constant as the RI-MP2 label collector, label/STATUS.md)
-ACO_RELAXED_MP2_HA = -192.761510943  # MP2 relaxed monomer (ACO); DCM pending
+ACO_RELAXED_MP2_HA = -192.761510943  # MP2 relaxed monomer (ACO, ORCA 6.0.1 TightOpt; 6.1.0 gives -192.761511188, kept old)
+DCM_RELAXED_MP2_HA = -958.603746698537  # MP2 relaxed monomer (DCM, ORCA 6.1.0 TightOpt+NumFreq, r0opt, 2 Dec)
 NS = [500, 1000, 2000, 4000]
 SEEDS = [0, 1, 2]
 MOLS = {"aco": 0, "dcm": 1}
+
+
+def _save(path, d):
+    """Atomic npz write (running jobs may be opening these files)."""
+    tmp = path.with_name(path.stem + ".tmp.npz")
+    np.savez(tmp, **d)
+    os.replace(tmp, path)
 
 
 def main():
@@ -35,17 +43,17 @@ def main():
         mono = tr["kind"] == 0
         e_min = float(tr["E_total"][mono].min())
         # ACO: MP2 relaxed monomer (label/eref_provisional.json, ORCA 6.0.1 TightOpt); DCM: relaxed pending -> lowest train monomer
-        e_ref = ACO_RELAXED_MP2_HA * HA if mol == "aco" else e_min
+        e_ref = (ACO_RELAXED_MP2_HA if mol == "aco" else DCM_RELAXED_MP2_HA) * HA
         for split in ("train", "valid", "test"):
             d = dict(np.load(SRC / f"{mol}_{split}.npz", allow_pickle=True))
             nm = np.where(d["kind"] == 0, 1, 2)
             d["E"] = d["E_total"] - nm * e_ref
-            np.savez(HERE / "data" / f"{mol}_{split}.npz", **d)
+            _save(HERE / "data" / f"{mol}_{split}.npz", d)
         om = old_meta["molecules"][mol]
         meta["molecules"][mol] = {
             "E_ref_ev": e_ref, "E_ref_hartree": e_ref / HA,
             "E_ref_rule": ("RI-MP2 relaxed monomer (ORCA 6.0.1 TightOpt; label/eref_provisional.json), PET-free" if mol == "aco"
-                           else "lowest RI-MP2 E_total over the 205 train monomers (MP2 relaxed monomer pending), PET-free"),
+                           else "RI-MP2 relaxed monomer (ORCA 6.1.0 TightOpt+NumFreq, r0opt), PET-free"),
             "E_ref_min_train_monomer_ev": e_min,
             "E_ref_old_pet_ev": om["E_ref_ev"],
             "shift_vs_old_kcal_per_monomer": (e_ref - om["E_ref_ev"]) * 23.060549,
@@ -77,7 +85,7 @@ def main():
                 sub = {k: (v[sel] if (hasattr(v, "shape") and v.shape and v.shape[0] == n_tr) else v) for k, v in d.items()}
                 sub["train_index"] = sel
                 out = HERE / "subsets" / f"{mol}_s{seed}_n{N}.npz"
-                np.savez(out, **sub)
+                _save(out, sub)
                 hist = np.bincount(strata[np.searchsorted(dim_idx, sel[~mono[sel]])], minlength=5).tolist()
                 index[f"{mol}_s{seed}_n{N}"] = {"path": str(out), "N": int(len(sel)), "n_mono": n_mono,
                                                  "n_dimer": int(len(sel) - n_mono), "rcom_quintile_counts": hist,

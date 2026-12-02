@@ -60,7 +60,7 @@ def run_inproc(rr):
     with open(rd / "config.yaml", "w") as f:
         yaml.safe_dump(cfg, f, sort_keys=False)
     info = dict(rr, host=socket.gethostname(), cuda=os.environ.get("CUDA_VISIBLE_DEVICES"), slurm=os.environ.get("SLURM_JOB_ID"),
-                start=time.strftime("%F %T"), mode="threads",
+                start=time.strftime("%F %T"), E_ref_ev=__import__("scalecommon").eref_for_run(rr["id"], rr["mol"]), mode="threads",
                 git=subprocess.run(["git", "-C", str(run_one.CODE), "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip())
     json.dump(info, open(rd / "run.json", "w"), indent=1)
     t0 = time.time(); rc = 1

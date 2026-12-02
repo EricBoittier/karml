@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from scalecommon import DATA, KCAL, LABEL_DIR, MOL, fragment_map, load_model, meta, metrics, monomer_pool, predict  # noqa
+from scalecommon import DATA, KCAL, LABEL_DIR, MOL, eref_for_run, fragment_map, load_model, meta, metrics, monomer_pool, predict, shift_to_eref  # noqa
 
 
 def load_set(mol, name):
@@ -54,6 +54,8 @@ def evaluate(run_dir, which=("best",), sets=("mp2test",), force=False):
     info = json.load(open(run_dir / "run.json"))
     mol = info["mol"]; pad = MOL[mol]["pad"]
     pool, keys = monomer_pool(mol)
+    e_ref_run = eref_for_run(info["id"], mol)
+    pool["E"] = shift_to_eref(pool["E"], np.zeros(len(pool["E"])), mol, e_ref_run)
     res = {}
     for w in which:
         ck = run_dir / f"{info['id']}_{w}.json"
@@ -69,9 +71,11 @@ def evaluate(run_dir, which=("best",), sets=("mp2test",), force=False):
                 d = load_set(mol, s)
             except FileNotFoundError:
                 continue
+            d["E"] = shift_to_eref(d["E"], d["kind"], mol, e_ref_run)
             fa, fb = fragment_map(mol, d, keys)
             E, F = predict(model, params, np.asarray(d["R"]), np.asarray(d["Z"]), np.asarray(d["N"]))
             m = metrics(mol, d, E, F, mono_E_pred=Em, mono_E_ref=pool["E"], fa=fa, fb=fb)
+            m["E_ref_ev"] = e_ref_run
             m["checkpoint"] = str(ck); m["set"] = s; m["n_fragments_found"] = int(((fa >= 0) & (fb >= 0)).sum())
             json.dump(m, open(run_dir / f"eval_{w}_{s}.json", "w"), indent=1)
             np.savez(run_dir / f"preds_{w}_{s}.npz", E_pred=E * KCAL, F_pred=F * KCAL)

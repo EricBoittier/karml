@@ -23,6 +23,23 @@ def meta():
     return json.load(open(DATA / "meta.json"))
 
 
+def eref_for_run(run_id, mol):
+    """E_ref (eV) a run was trained with: run.json/E_ref override file, else the current data/meta.json value."""
+    p = DATA / "eref_by_run.json"
+    if p.exists():
+        o = json.load(open(p))
+        if run_id in o:
+            return float(o[run_id]["E_ref_ev"])
+    return float(meta()["molecules"][mol]["E_ref_ev"])
+
+
+def shift_to_eref(E, kind, mol, e_ref_run):
+    """Labels in this pilot's current convention -> the convention of a run trained with e_ref_run."""
+    e_now = float(meta()["molecules"][mol]["E_ref_ev"])
+    nm = np.where(np.asarray(kind) == 0, 1, 2)
+    return np.asarray(E, float).reshape(-1) + nm * (e_now - e_ref_run)
+
+
 def load_model(ckpt, pad):
     from karml.cli.misc.physnet_evaluate import _load_physnet_checkpoint
 
