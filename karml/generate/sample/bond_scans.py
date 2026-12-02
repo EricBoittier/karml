@@ -830,7 +830,7 @@ def plot_scans(report: dict, out_png: str | Path, *, kinds: Sequence[str] = ("bo
     ncol = min(3, max(1, n))
     nrow = int(np.ceil(n / ncol))
     fig, axes = plt.subplots(nrow, ncol, figsize=(4.2 * ncol, 3.2 * nrow), squeeze=False)
-    colors = list(colors or ["#B8732E", "#2E7D74", "#7A8B3A", "#8E5A8A", "#B4432F", "#D9A441", "#555555"])
+    colors = list(colors or ["#B4581B", "#00908F", "#6B7F2A", "#8E3578", "#811206", "#D2A21E", "#5B646C"])
     styles = ["-", "--", "-.", ":"]
     for ax, s in zip(axes.flat, entries):
         q = np.asarray(s["q"])
