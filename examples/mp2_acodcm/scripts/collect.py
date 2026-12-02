@@ -30,7 +30,10 @@ STY = {"f16l1t2": ("#D2A21E", "o", "-"), "f32l1t2": ("#B4581B", "s", "-"), "f64l
        "f128l1t2": ("#3A1C0C", "^", "-"), "f32l1t3": ("#00908F", "v", "--"), "f32l2t2": ("#8E3578", "P", "--"),
        "f64l2t2": ("#6B7F2A", "X", "-.")}
 LABEL = {c: "{}/{}/{}".format(*re.match(r"f(\d+)l(\d)t(\d)", c).groups()) for c in CELLS}
-RID = re.compile(r"^(?P<prod>prod_)?(?P<mol>aco|dcm)_(?P<cell>f\d+l\dt\d)_n(?P<N>\w+?)_s(?P<seed>\d)_lr(?P<lr>[\de\-]+)(?:_(?P<k>\d+)k)?$")
+RID = re.compile(r"^(?P<prod>prod_|r1_)?(?P<mol>aco|dcm)_(?P<cell>f\d+l\dt\d)_n(?P<N>\w+?)_s(?P<seed>\d)_lr(?P<lr>[\de\-]+)(?:_(?P<k>\d+)k)?$")
+
+
+r1rows = []
 
 
 def load_runs(eval_missing):
@@ -41,13 +44,18 @@ def load_runs(eval_missing):
             continue
         if eval_missing:
             from eval_run import evaluate
-            sets = ["mp2test"] + (["liquid"] if (LABEL_DIR / f"{m['mol']}_test.npz").exists() else [])
             try:
-                evaluate(rd, ("best", "final"), sets)
+                evaluate(rd, ("best", "final"), ["mp2test"])
+                if (LABEL_DIR / f"{m['mol']}_test.npz").exists():
+                    from eval_liquid import evaluate_run as eval_liq
+                    eval_liq(rd, ("best",))
             except Exception as e:  # keep collecting
                 print("eval failed", rd.name, e)
         info = json.load(open(rd / "run.json"))
         hist = json.load(open(rd / f"{rd.name}_history.json"))
+        if m["prod"] == "r1_" or not (m["N"] == "all" or m["N"].isdigit()):
+            r1rows.append(rd)
+            continue
         r = dict(id=rd.name, prod=bool(m["prod"]), mol=m["mol"], cell=m["cell"], N=NALL[m["mol"]] if m["N"] == "all" else int(m["N"]),
                  Nlab=m["N"], seed=int(m["seed"]), lr=m["lr"], steps=int(m["k"]) * 1000 if m["k"] else 300_000,
                  best_step=hist["best"].get("step"), valid_F=hist["best"].get("valid_forces_mae"),
@@ -67,6 +75,14 @@ def flat(r, w="best", s="mp2test"):
     e = r.get(f"{w}_{s}")
     if not e:
         return {}
+    if s == "liquid":  # eval_liquid.py format
+        b = e["bands"]
+        g = lambda band, q, k: (b[band][q] or {}).get(k)
+        return {"E_MAE": e["dimer"]["E"]["MAE"], "F_MAE": e["dimer"]["F"]["MAE"], "E_int_MAE": g("all", "E_int", "MAE"),
+                "E_int_max": g("all", "E_int", "max"), "E_int_MAE_lt45": g("<4.5", "E_int", "MAE"), "E_int_max_lt45": g("<4.5", "E_int", "max"),
+                "F_int_MAE": g("all", "F_int", "MAE"), "F_int_max": g("all", "F_int", "max"), "F_int_MAE_lt45": g("<4.5", "F_int", "MAE"),
+                "E_int_MAE_cap": g("Eref<10", "E_int", "MAE") if "Eref<10" in b else None, "E_int_max_cap": g("Eref<10", "E_int", "max") if "Eref<10" in b else None,
+                "E_int_MAE_wall": g("Eref>=10", "E_int", "MAE") if "Eref>=10" in b else None, "n_wall": (b.get("Eref>=10") or {}).get("n")}
     out = {"E_MAE": e["all"]["E_MAE"], "F_MAE": e["all"]["F_MAE"], "E_RMSE": e["all"]["E_RMSE"], "F_RMSE": e["all"]["F_RMSE"],
            "E_MAE_mono": e.get("monomer", {}).get("E_MAE"), "E_MAE_dimer": e.get("dimer", {}).get("E_MAE"),
            "E_int_MAE": e.get("E_int", {}).get("MAE")}
@@ -183,7 +199,7 @@ def plots(grid_rows, fits, sets):
             for j, (k, lab) in enumerate([("F_MAE", "F MAE (kcal/mol/Å)"), ("E_MAE", "dimer E MAE (kcal/mol)"), ("E_int_MAE", "E_int MAE (kcal/mol)")]):
                 ax = axes[i, j]; x = np.arange(len(BIN_LABELS))
                 for c in CELLS:
-                    rs = [r for r in grid_rows if r["mol"] == mol and r["cell"] == c and r["Nlab"] == "all" and f"best_{s}" in r]
+                    rs = [r for r in grid_rows if r["mol"] == mol and r["cell"] == c and r["Nlab"] == "all" and "rcom_bins" in r.get(f"best_{s}", {})]
                     if not rs:
                         continue
                     v = np.array([[r[f"best_{s}"]["rcom_bins"][b][k] if r[f"best_{s}"]["rcom_bins"][b][k] is not None else np.nan for b in BIN_LABELS] for r in rs])
@@ -201,7 +217,7 @@ def plots(grid_rows, fits, sets):
         for i, mol in enumerate(("aco", "dcm")):
             ax = axes[i]; x = np.arange(len(BIN_LABELS))
             for col, Nl in zip(seq, ["500", "1000", "2000", "4000", "all"]):
-                rs = [r for r in grid_rows if r["mol"] == mol and r["cell"] == "f32l1t2" and r["Nlab"] == Nl and f"best_{s}" in r]
+                rs = [r for r in grid_rows if r["mol"] == mol and r["cell"] == "f32l1t2" and r["Nlab"] == Nl and "rcom_bins" in r.get(f"best_{s}", {})]
                 if not rs:
                     continue
                 v = np.array([[r[f"best_{s}"]["rcom_bins"][b]["F_MAE"] or np.nan for b in BIN_LABELS] for r in rs])
@@ -211,6 +227,30 @@ def plots(grid_rows, fits, sets):
             if ax.get_legend_handles_labels()[0]:
                 ax.legend(fontsize=7, frameon=False)
         fig.savefig(FIG / f"rcom_binned_vsN_f32l1t2_{s}.png", dpi=170); plt.close(fig)
+
+
+def r1_table(rows):
+    """Round-1 retrains vs July-only production, on the July MP2 test and the frozen liquid TEST."""
+    items = [(r["id"], RUNS / r["id"]) for r in rows if r["prod"]] + [(rd.name, rd) for rd in r1rows]
+    if not items:
+        return []
+    L = ["### Round-1 retrains vs July-only production (32/1/2, 600k steps, scratch)", "",
+         "Liquid TEST (frozen RI-MP2 liquid triples): E_int and F_int MAE / max |err| (kcal/mol, kcal/mol/Å), all dimers and r_COM < 4.5 Å; "
+         "July MP2 test: F MAE and E_int MAE. Ablation rows: 1 seed, equal QM cost (500 dimers + fragments).", "",
+         "| run | train | liq E_int MAE | liq E_int max | <4.5 E_int MAE | <4.5 E_int max | liq F_int MAE | liq F_int max | <4.5 F_int MAE | E_int MAE / max (E_int<10) | E_int MAE wall (≥10; n) | liq dimer F MAE | July F MAE | July E_int MAE |",
+         "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for name, rd in sorted(items, key=lambda t: (t[0].split("_")[1] if t[0].startswith(("r1_", "prod_")) else t[0], t[0])):
+        def lj(f):
+            p = rd / f
+            return json.load(open(p)) if p.exists() else None
+        liq, mp = lj("eval_best_liquid.json"), lj("eval_best_mp2test.json")
+        q = flat({"best_liquid": liq}, "best", "liquid") if liq and "bands" in liq else {}
+        tr = re.search(r"_n(\w+?)_s\d", name).group(1)
+        L.append(f"| {name} | {tr} | {fmt(q.get('E_int_MAE'))} | {fmt(q.get('E_int_max'), 2)} | {fmt(q.get('E_int_MAE_lt45'))} | {fmt(q.get('E_int_max_lt45'), 2)} | "
+                 f"{fmt(q.get('F_int_MAE'))} | {fmt(q.get('F_int_max'), 2)} | {fmt(q.get('F_int_MAE_lt45'))} | {fmt(q.get('E_int_MAE_cap'))} / {fmt(q.get('E_int_max_cap'), 2)} | "
+                 f"{fmt(q.get('E_int_MAE_wall'), 2)} ({q.get('n_wall')}) | {fmt(q.get('F_MAE'))} | "
+                 f"{fmt(mp['all']['F_MAE']) if mp else '–'} | {fmt(mp.get('E_int', {}).get('MAE')) if mp else '–'} |")
+    return L + [""]
 
 
 def fmt(x, n=3):
@@ -262,6 +302,7 @@ def write_doc(rows, grid_rows, fits, lr_of, sets):
         L += [f"![error vs N](figs/error_vs_N_{s}.png)", "",
               f"![r_COM-binned, N=all](figs/rcom_binned_Nall_{s}.png)", "",
               f"![r_COM-binned vs N, 32/1/2](figs/rcom_binned_vsN_f32l1t2_{s}.png)", ""]
+    L += r1_table(rows)
     conv = [r for r in rows if not r["prod"] and r["steps"] == 600_000]
     if conv:
         L += ["### Convergence check (2S = 600k vs S = 300k, seed 0; best valid F MAE)", "", "| mol | cell | N | 300k | 600k | change |", "|---|---|---|---|---|---|"]

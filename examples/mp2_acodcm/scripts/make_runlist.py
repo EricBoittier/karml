@@ -3,7 +3,7 @@ import json
 import os
 from pathlib import Path
 
-HERE = Path(os.environ.get("MP2_ACODCM_WORK", Path.cwd() / "work_mp2_acodcm")).resolve()  # working dir (data/, subsets/, runs/, ...)
+HERE = Path(os.environ.get("MP2_ACODCM_WORK", Path.cwd() / "work_mp2_acodcm")).resolve()
 MOLS = ["aco", "dcm"]
 NS = ["500", "1000", "2000", "4000", "all"]
 SEEDS = [0, 1, 2]
@@ -57,6 +57,10 @@ for n in NS[:-1]:
 for mol in MOLS:
     add("conv", mol, (64, 2, 2), "all", 0, "auto", 2 * S)
 
+# grid groups: N = all first (feeds the production-size decision early), then 4k ... 500
+_g = {"prod": 0, "lrcheck": 1, "grid32": 2, "gridauto": 3, "conv": 4}
+_n = {"all": 0, "4000": 1, "2000": 2, "1000": 3, "500": 4}
+rows = [r for _, r in sorted(enumerate(rows), key=lambda t: (_g[t[1]["group"]], _n[t[1]["N"]] if t[1]["group"].startswith("grid") else 0, t[0]))]
 with open(HERE / "runlist.jsonl", "w") as f:
     for r in rows:
         f.write(json.dumps(r) + "\n")

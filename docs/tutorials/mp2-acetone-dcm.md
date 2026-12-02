@@ -173,6 +173,17 @@ writes the July keys plus `E_int`/`F_int`.
   random arm at the same cost as a baseline.
 - **Monomers.** Each molecule also gets the MP2 relaxed monomer plus about 20 constrained displacements around it.
 
+`build_r1.py <mol>` turns the round-1 labels into training sets and puts these runs at the top of the scaling run
+list:
+
+- **Production retrain.** July train + r1sel + r1rand, 3 seeds, 600k steps.
+- **Selection ablation, equal QM cost.** July + r1rand (500 random liquid dimers plus their fragments) vs July + a
+  random 500-dimer subset of r1sel (committee-selected, plus their fragments).
+
+```bash
+$PY $REPO/examples/mp2_acodcm/scripts/build_r1.py dcm   # needs $MP2_ACODCM_LABELS/dcm_{r1sel,r1rand}.npz
+```
+
 ## 3. Sampling rationale: a liquid without holes
 
 The NMS set was not drawn from the liquid. Its r_COM histogram is broad, many orientations that matter in the
@@ -419,6 +430,21 @@ It reports the following, in kcal/mol and kcal/mol/Å; force errors are per Cart
   liquid sees, without new QM.
 - **Liquid test set.** It replaces the reweighting once labelled. It is the only test whose monomers are not shared
   with training.
+
+  `eval_liquid.py` evaluates any checkpoint on it. The label files store dimers and fragments as triples with
+  fragments referenced by `uid`, deduplicated across all label files of a molecule. The script therefore predicts
+  every fragment once and reports:
+
+  - E_int and **F_int** = F_AB − [F_A; F_B], each with MAE, RMSE, **max |err|** and 99th percentile;
+  - the same per r_COM band, including a combined **< 4.5 Å** band;
+  - the same split into dimers with MP2 E_int < 10 kcal/mol (the liquid) and the repulsive "wall" (≥ 10 kcal/mol).
+
+  The worst-case column is what predicts MD failures. A model can have a small E_int MAE and still under-predict a
+  hard-contact wall by 20 kcal/mol; the July-only ACO models do exactly that on about 1% of the liquid test.
+
+  ```bash
+  $PY $REPO/examples/mp2_acodcm/scripts/eval_liquid.py --ckpt work_mp2_acodcm/runs/aco_smoke/aco_smoke_best.json --mol aco
+  ```
 
 The notebook `examples/mp2_acodcm/validate_mp2_acodcm.ipynb` runs all checks in one place; edit the paths in its
 first cell.
