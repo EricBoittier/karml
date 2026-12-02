@@ -78,7 +78,7 @@ only at overlapping atoms, 8 eV up. Contacts are checked only on the repulsive s
 
 | File | Contents |
 |---|---|
-| `report.json` | every curve, per model, with the defect summary and, with `--train-npz`, the training range of each bond type (measured on the reference monomer topology in every monomer block of the training frames, so neither a distance cutoff nor intermolecular contacts bias it) |
+| `report.json` | every curve, per model, with the defect summary and, with `--train-npz`, the training range of each bond type (measured in every monomer block of the training frames: heavy–heavy bonds from the reference topology, each H bonded to its nearest heavy atom, so neither a distance cutoff, permuted H labels nor intermolecular contacts bias it) |
 | `scans.npz` | all scan geometries |
 | `flagged.npz` | the points inside each defect region, from barrier − 0.1 Å to the well + 0.1 Å; with model energies |
 | `orca/*.inp` | ORCA inputs for the flagged points (with `--orca`) |
