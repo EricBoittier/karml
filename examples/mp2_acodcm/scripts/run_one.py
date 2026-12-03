@@ -17,14 +17,16 @@ V = Path(os.environ.get("KARML_VENV", Path(sys.executable).parents[1]))
 def config(r):
     mol = r["mol"]
     data = DATA / f"{mol}_train.npz" if r["N"] == "all" else HERE / "subsets" / f"{mol}_s{r['seed']}_n{r['N']}.npz"
+    if r.get("data"):  # explicit train file (build_final.py rows)
+        data = Path(r["data"])
     rd = RUNS / r["id"]
     return {
-        "data": str(data), "valid_data": str(DATA / f"{mol}_valid.npz"), "ckpt_dir": str(rd), "tag": r["id"],
+        "data": str(data), "valid_data": str(r.get("valid") or DATA / f"{mol}_valid.npz"), "ckpt_dir": str(rd), "tag": r["id"],
         "match_checkpoint_architecture": False, "distill": False, "charges": False, "use_energy_bias": True,
         "seed": int(r["seed"]), "batch_size": 32, "num_epochs": 1, "early_stop_patience": None,
         "learning_rate": float(r["lr_value"]), "ema_decay": 0.999, "objective": "valid_forces_mae",
         "energy_weight": 1.0, "forces_weight": 52.91, "cutoff": 6.0, "zbl": True,
-        "max_atomic_number": MOL[mol]["zmax"], "n_res": 3,
+        "max_atomic_number": MOL[mol]["zmax"], "n_res": int(r.get("n_res", 3)),
         "conversion": {"energy": 23.060549, "forces": 23.060549},
         "features": r["features"], "max_degree": r["max_degree"], "num_iterations": r["num_iterations"],
         "num_basis_functions": 16, "save_every_epoch": False, "best": False,

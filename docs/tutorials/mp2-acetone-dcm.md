@@ -6,8 +6,10 @@ PET-OMol-L teacher anywhere: there are no PET labels, no PET-trained warm starts
 It covers six steps:
 
 1. the reference level of theory and the ORCA input that produces it;
-2. the dataset: monomers, dimers and their fragments; the npz contract; the energy zero;
-3. why the new structures were chosen the way they were (sampling for a *liquid* without holes);
+2. the dataset: monomers, dimers and their fragments; the npz contract; the energy zero; the production training
+   set (the July set, two liquid rounds and bond-stretch labels);
+3. why the new structures were chosen the way they were (sampling for a *liquid* without holes, including holes
+   along the bonds);
 4. the model, the optimiser and the schedule, including why the old epoch/plateau recipe was replaced;
 5. the data × model-size scaling study;
 6. evaluation (E, F, E_int, r_COM-binned and liquid-weighted errors) and deployment in ML/MM MD.
@@ -19,6 +21,8 @@ Everything referenced lives in `examples/mp2_acodcm/`:
 | `configs/{aco,dcm}_mp2_f32l1t2_scratch.yaml` | production recipe (`karml physnet-train`) |
 | `configs/aco_smoke_cpu.yaml` | the same recipe for 300 steps on CPU (~2 min) |
 | `scripts/prepare_scaling_data.py` | energy relabelling + nested training subsets |
+| `scripts/build_r1.py` | round-1 retrain sets (July + liquid selection) and their run-list rows |
+| `scripts/build_final.py` | production training set: July + round 1 + round 2 + bond-stretch labels, loss weights, validation holdout, nested subsets, run-list rows |
 | `scripts/orca_inputs.py` | ORCA RI-MP2 EnGrad inputs from any geometry npz |
 | `scripts/make_runlist.py`, `run_one.py`, `worker_threads.py`, `worker_job.sh` | scaling-study run list and GPU workers |
 | `scripts/eval_run.py`, `scalecommon.py` | test metrics: E/F, E_int via fragment matching, r_COM bins, liquid weighting |
@@ -38,6 +42,7 @@ export REPO=/path/to/karml            # this repository
 export PY=/path/to/venv/bin/python    # an environment with karml's dependencies (jax, optax, flax, e3x, ase)
 export PYTHONPATH=$REPO
 export MP2_ACODCM_SRC=/path/to/july_mp2_splits   # {aco,dcm}_{train,valid,test}.npz + meta.json (see section 2)
+export MP2_ACODCM_LABELS=/path/to/new_labels     # round-1/2, stretch and liquid-test label files (section 2.4)
 # outputs go to ./work_mp2_acodcm unless MP2_ACODCM_WORK is set
 ```
 
@@ -97,7 +102,10 @@ label (section 2.3). Training on MP2 alone removes both problems.
 
 ## 2. Dataset
 
-### 2.1 The July NMS set (current training data)
+### 2.1 The July NMS set (the starting set)
+
+The July set is where the models started, and the phase-0 scaling study (section 5) uses it alone. The production
+models train on it plus the new labels of section 2.4; section 2.5 gives the totals.
 
 The set consists of normal-mode-sampled monomers and homodimers (no ACO–DCM pairs), pre-split 80/10/10, stratified
 by monomer/dimer:
@@ -160,7 +168,7 @@ $PY $REPO/examples/mp2_acodcm/scripts/prepare_scaling_data.py
 If a checkpoint was trained under a different E_ref, record that value in `data/eref_by_run.json`.
 `eval_run.py` then shifts the test labels to that run's convention by n_mol·ΔE_ref. Forces and E_int are unaffected.
 
-### 2.4 New labels: liquid test set and active-learning rounds
+### 2.4 New labels: liquid test set, two liquid rounds and bond-stretch labels
 
 The new structures are labelled as **triples**: dimer AB plus fragments A and B, each its own ORCA job at the same
 level. Fragment closure therefore holds by construction, and E_int and F_int are exact labels. The collector
@@ -169,8 +177,18 @@ writes the July keys plus `E_int`/`F_int`.
 - **Liquid test set (frozen).** About 1,000 dimers per molecule plus their 2,000 fragments, drawn from held-out
   liquid trajectory frames at 260–340 K. These frames are excluded from every selection pool. It is the primary test
   set for anything meant for the liquid.
-- **Round-1 selection.** About 3,000 triples per molecule chosen by the rule in section 3, plus a 500-triple uniform
-  random arm at the same cost as a baseline.
+- **Round-1 liquid selection.** About 3,000 triples per molecule chosen by the committee rule in section 3 (the
+  *committee arm*, about 9,000 rows), plus a 500-triple uniform random arm (1,500 rows) at the same cost as a
+  baseline.
+- **Round-2 dense grid.** A model-free design over the centroid distance r_c and the full 5-angle orientation:
+  quasi-random orientations in 0.5 Å shells from 3 to 8 Å, an antiparallel enrichment at short range, and rays that
+  place points *on* the repulsive wall, up to the contact floor of every element pair. Its fragments are 6,000 new
+  monomer geometries per molecule (liquid-frame monomers and noisy distortions of them), which replace the 256 of
+  the July set as the monomer basis. DCM has 19,395 dimers + 6,000 monomers, ACO 17,755 + 6,000.
+- **Bond-stretch labels.** Monomers only: pools of distorted monomers with stretched bonds, 1-D scans of every bond
+  on the MP2 relaxed monomer (for DCM each C–H from 0.85 to 2.4 Å and each C–Cl from 1.4 to 2.8 Å; for ACO the
+  methyl C–H, C=O and C–C bonds), and a 2-D C–H stretch × H–C–H bend grid. DCM has 10,352 labels, ACO 12,689.
+  Section 3 (d) explains why they are needed.
 - **Monomers.** Each molecule also gets the MP2 relaxed monomer plus about 20 constrained displacements around it.
 
 `build_r1.py <mol>` turns the round-1 labels into training sets and puts these runs at the top of the scaling run
@@ -182,6 +200,44 @@ list:
 
 ```bash
 $PY $REPO/examples/mp2_acodcm/scripts/build_r1.py dcm   # needs $MP2_ACODCM_LABELS/dcm_{r1sel,r1rand}.npz
+```
+
+### 2.5 The production training set
+
+`build_final.py <mol>` combines everything into the production training set:
+
+| | July train | round 1 (committee + random) | round 2 dense grid | bond stretch | total train |
+|---|---|---|---|---|---|
+| DCM | 9,055 | 8,422 + 1,408 | 23,160 | 9,445 | **51,491** |
+| ACO | 7,848 | 8,384 + 1,399 | 21,706 | 10,167 | **49,505** |
+
+The totals also include the MP2 relaxed monomer. Three rules shape it:
+
+- **Loss weights by deformation energy.** dE is the monomer energy above the MP2 relaxed monomer (for a dimer, the
+  larger of its two fragments). Rows with 80 < dE ≤ 300 kcal/mol get loss weight W = 0.1, and rows above 300 kcal/mol
+  are dropped. Most of these are stretch labels: DCM drops 320 and down-weights about 6,400 of them, ACO drops
+  1,939 and down-weights about 7,000. They still teach the model that a stretched bond goes *up* in energy, without
+  letting the steep tail dominate the loss. The trainer reads the per-structure weight from an optional `W` key in
+  the npz; rows without it count with W = 1.
+- **Validation holdout by monomer geometry.** 5 % of the distinct monomer geometries of the new rows are held out,
+  and every row that contains one of them, monomer or dimer, goes to validation. No held-out monomer is seen in
+  training, even as a fragment. Validation is the July valid split plus this holdout (DCM 4,532 rows, ACO 4,236).
+- **Held-out stretch curves.** For each scan type with symmetry-equivalent bonds, the curve of the last equivalent
+  bond (72 rows per molecule) is held out. It mirrors a trained curve, so it checks the fit, not generalisation.
+
+```bash
+$PY $REPO/examples/mp2_acodcm/scripts/build_final.py dcm --dry   # print the counts only
+$PY $REPO/examples/mp2_acodcm/scripts/build_final.py dcm
+#  -> work_mp2_acodcm/subsets/final/dcm_{train,valid,stretch_test}.npz, dcm_n{N}_s{seed}.npz, dcm_final_info.json
+#  -> production (32/1/2 and 32/2/2, 3 seeds, 600k steps) and scaling rows at the top of runlist.jsonl
+```
+
+To train one production model by hand, override the data paths of the production config:
+
+```bash
+$PY -m karml.cli physnet-train --config $REPO/examples/mp2_acodcm/configs/dcm_mp2_f32l1t2_scratch.yaml \
+    --data work_mp2_acodcm/subsets/final/dcm_train.npz --valid-data work_mp2_acodcm/subsets/final/dcm_valid.npz \
+    --tag dcm_final_f32l1t2_s0 --ckpt-dir work_mp2_acodcm/runs/dcm_final_f32l1t2_s0
 ```
 
 ## 3. Sampling rationale: a liquid without holes
@@ -230,6 +286,41 @@ q(r) is small. It also bounds the damage if σ(r) or p_liq(r) is mis-estimated.
 **Coverage audit.** The fraction of a set's liquid points that fall in (r_c, θ) bins containing *no* labelled
 structure. It is computed in `coverage_plots.py` (`fig1_rc_theta_<mol>`) and reproduced in the notebook. The round-1
 picks are judged on this, not only on their r histogram.
+
+**(d) Holes along the bonds.** Sections (a)–(c) fill the *intermolecular* space. The July set and both liquid
+rounds keep every bond close to equilibrium; in the July DCM set every C–H lies between 1.01 and 1.17 Å. Beyond
+that range the model is unconstrained, and the earlier DCM models all turned over: a 1-D C–H scan rises to a
+0.7–1.2 eV barrier at r_CH = 1.4–1.5 Å and then falls into a false well that does not exist in MP2. Classical MD
+at 300 K stays far from it. Path-integral beads at 300 K do not: the zero-point spread of H puts individual beads
+at r_CH = 1.5–1.7 Å, past the barrier. Hot classical MD finds it too, by dissociating the molecule. The
+bond-stretch labels of section 2.4 put MP2 data along and beyond the old barrier, so the fitted curve has to keep
+rising.
+
+Two tools find such holes on any checkpoint (see [Hole scans](../hole-scans.md)). They are on the
+`feat/holescan` branch, which is not merged into this one yet:
+
+```bash
+# 1-D scans of every bond, bend, stretch x bend and contact; flags false wells (seconds on a CPU)
+# dcm_mono.xyz: the MP2 relaxed monomer; runs/dcm_final_f32l1t2_s{0,1,2}: three production seeds
+karml sample bond-scan --geometry dcm_mono.xyz \
+  --checkpoint s0=work_mp2_acodcm/runs/dcm_final_f32l1t2_s0/dcm_final_f32l1t2_s0_best.json \
+  --relax-reference --relaxed --train-npz work_mp2_acodcm/subsets/final/dcm_train.npz \
+  --out holescan/dcm --plot --orca --pad 10
+
+# ring-polymer beads: how far beyond the training range they go, and whether they cross a scan barrier
+karml sample pimd-beads --geometry dcm_mono.xyz \
+  --checkpoint work_mp2_acodcm/runs/dcm_final_f32l1t2_s0/dcm_final_f32l1t2_s0_best.json \
+  --committee work_mp2_acodcm/runs/dcm_final_f32l1t2_s0/dcm_final_f32l1t2_s0_best.json \
+  --committee work_mp2_acodcm/runs/dcm_final_f32l1t2_s1/dcm_final_f32l1t2_s1_best.json \
+  --committee work_mp2_acodcm/runs/dcm_final_f32l1t2_s2/dcm_final_f32l1t2_s2_best.json \
+  --beads 32 --temperature 300 --steps 40000 --replicas 2 \
+  --train-npz work_mp2_acodcm/subsets/final/dcm_train.npz --scan-report holescan/dcm/report.json \
+  --n-select 50 --out pimd/dcm_300K --pad 10
+```
+
+`bond-scan` lists every flagged curve in `report.json` (`summary`) and writes the flagged geometries, with ORCA
+inputs, for labelling. `pimd-beads` reports the fraction of bead configurations beyond the training range and
+past a scan barrier, and picks a diverse subset for labelling. Section 7 gives the DCM result.
 
 For a strictly PET-free pipeline, the committee must also be PET-free: use only the random-init MP2 seeds, for
 example the three production seeds of section 4. Committee σ from random-init members is well calibrated in
@@ -382,6 +473,10 @@ sbatch -p gpu --gres=gpu:1 -c 8 --mem=48G -t 2-00:00:00 --export=ALL $REPO/examp
 - Every job asserts `jax.devices()[0].platform == "gpu"` before starting, because some nodes fall back to CPU
   silently.
 
+**Final-data scaling.** `build_final.py` also writes nested subsets of the production training set
+(N = 2k, 5k, 10k, 20k and all; 3 seeds each) for 32/1/2 and 32/2/2 at S = 300k. Unlike phase 0, these subsets
+sample the monomer geometries too, so monomer diversity grows with N as well.
+
 **Fits.** `collect.py` fits a pure power law err = a·N^−α to the seed means, in log–log space, weighted by
 1/SE². The CI on α comes from a bootstrap over seeds. Fits are done per cell, per molecule and per metric:
 
@@ -477,12 +572,24 @@ handoff region. MM (CGenFF Lennard-Jones and Coulomb) takes over beyond it throu
 at 7.5 Å here; see [Hybrid potential regions](../hybrid-potential-regions.md). This is why the sampling target
 stops at 7.5 Å, and why the liquid-weighted errors use r ≤ 8 Å.
 
-**Before MD, check two things on the checkpoint you will deploy.**
+**Before MD, check three things on the checkpoint you will deploy.**
 
 1. **Liquid-weighted E_int and F errors.** Look at them per band, not only overall. Short-range bands (< 4.5 Å)
    dominate the risk.
 2. **Smooth, repulsive short-range behaviour.** Check this on a rigid dimer scan (the notebook's binding-curve
    cell) and with a short isolated-monomer NVE. ZBL guards the contact region, but check it.
+3. **No holes along the bonds.** Run `karml sample bond-scan` (section 3 (d)); no curve should be flagged. If you
+   will run path-integral or hot MD, also run `pimd-beads` or a short hot classical MD on the monomer.
+
+**DCM result.** The final-data DCM models remove the C–H hole:
+
+- the rigid and relaxed scans flag no point on any final-data checkpoint;
+- no molecule dissociates in gas-phase PIMD at 600 K or in gas-phase classical MD at 1000 K. Before the stretch
+  labels, 4 of 4 PIMD runs and 57 of 64 classical runs dissociated.
+
+The cost is in the liquid. The liquid-test E_int MAE of the 32/1/2 cell rose from about 0.17 to about
+0.23 kcal/mol, most likely because the same small model now also has to fit the stretched monomers. The larger 32/2/2 cell gives
+0.16–0.21 kcal/mol on the same data, so it is the candidate when the liquid error matters more than speed.
 
 **Liquid MD.** A periodic ML/MM box follows the [liquid box workflow](../liquid-box-workflow.md); the model-specific
 part is only the checkpoint:
