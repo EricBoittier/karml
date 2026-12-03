@@ -162,7 +162,8 @@ bond:C0-H1 holed accessible ['false_well', 'below_equilibrium', 'non_monotonic',
   drops into a well at 1.88 Å.
 * `below_equilibrium`: the well is 0.85 eV *below* the true minimum, so a dynamics run that crosses the
   barrier will not come back.
-* `turnover` / `non_monotonic`: the force points outward from 1.62 Å, and dE/dr changes sign twice.
+* `turnover` / `non_monotonic`: the force points outward from 1.62 Å (`turnover_q`), and dE/dr changes sign
+  twice on the stretched side (`n_sign_changes`).
 * `accessible`: the barrier is below 2 eV. Compare it with the energy your simulation can put into the
   bond (k_BT, the zero-point energy of the stretch, or a bead's spring energy); a barrier of a few tenths of
   an eV is reachable in a path-integral run at room temperature.
@@ -225,11 +226,13 @@ They are picked by FPS on inverse interatomic distances, seeded with the trainin
 
 Read the scores together: a pick with large `excess` but small `sigma_F` is
 outside the data where the committee happens to agree, which is exactly where a shared false well hides; a pick
-with `in_hole` set has already crossed a barrier found by `bond-scan`. A model with no holes along a bond gives
-`in_hole` false for every bead, and `excess` that stays small as the run gets longer.
+with `in_hole` set has already crossed a barrier found by `bond-scan`. If the scan report has no false well,
+there is no barrier to cross: `in_hole` and `frac_in_hole` are then left out, and `excess` should stay small as
+the run gets longer.
 
 Use `--beads 1` with the same seed and settings for a classical baseline: if the classical run stays in the
-basin and the ring-polymer run does not, the defect is reachable only through zero-point motion.
+basin and the ring-polymer run does not, the defect is reachable at that temperature only through zero-point
+motion. Hot classical MD can reach the same defect, usually by dissociating the molecule.
 
 **Caveat.** On a model with a hole, the bead distribution is not the true quantum distribution.
 Once a bead crosses the barrier, the ring polymer can follow it in, so judge bead statistics before escape.

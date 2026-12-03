@@ -5,8 +5,8 @@ The npz follows the karml training contract (``R`` Angstrom, padded; ``Z`` padde
 ``scan_coord``, ``score`` ...), so a labelled file can go straight into ``fix-and-split`` /
 ``physnet-train`` once ``E``/``F`` are filled in.
 
-ORCA inputs default to the RI-MP2/def2-TZVP EnGrad level used for the acetone/DCM labels
-(``examples/mp2_acodcm``); pass ``keywords`` for any other level.
+ORCA inputs default to an RI-MP2/def2-TZVP EnGrad level (the one used in
+``examples/mp2_acodcm``); pass ``keywords`` for any other level.
 Collecting: ``E_total[eV] = E_h * 27.211386``; ``F[eV/A] = -grad[E_h/bohr] * 27.211386 / 0.529177``.
 """
 
