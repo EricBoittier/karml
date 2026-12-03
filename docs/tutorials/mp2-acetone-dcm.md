@@ -18,7 +18,7 @@ Everything referenced lives in `examples/mp2_acodcm/`:
 
 | path | role |
 |---|---|
-| `configs/{aco,dcm}_mp2_f32l1t2_scratch.yaml` | production recipe (`karml physnet-train`) |
+| `configs/{aco,dcm}_mp2_f32l1t2_scratch.yaml` | production recipe (`karml physnet-train`), on the July data by default (section 2.5 gives the final-data paths) |
 | `configs/aco_smoke_cpu.yaml` | the same recipe for 300 steps on CPU (~2 min) |
 | `scripts/prepare_scaling_data.py` | energy relabelling + nested training subsets |
 | `scripts/build_r1.py` | round-1 retrain sets (July + liquid selection) and their run-list rows |
@@ -141,8 +141,9 @@ The split files follow the [training NPZ contract](../training-npz-contract.md),
 | `kind` | (n,) | – | 0 monomer, 1 dimer |
 | `r_com` | (n,) | Å | dimer centre-of-mass distance (NaN for monomers) |
 | `src_index`, `source` | (n,) | – | provenance in the July source file |
+| `W` | (n,) | – | optional per-structure loss weight (final training set only, section 2.5; absent = 1) |
 
-The trainer reads only `R, Z, N, E, F`; the rest is for evaluation and audits.
+The trainer reads `R, Z, N, E, F` and, if present, `W`; the rest is for evaluation and audits.
 
 ### 2.3 Energy zero: E_ref from the MP2 relaxed monomer
 
@@ -181,10 +182,11 @@ writes the July keys plus `E_int`/`F_int`.
   *committee arm*, about 9,000 rows), plus a 500-triple uniform random arm (1,500 rows) at the same cost as a
   baseline.
 - **Round-2 dense grid.** A model-free design over the centroid distance r_c and the full 5-angle orientation:
-  quasi-random orientations in 0.5 Å shells from 3 to 8 Å, an antiparallel enrichment at short range, and rays that
-  place points *on* the repulsive wall, up to the contact floor of every element pair. Its fragments are 6,000 new
-  monomer geometries per molecule (liquid-frame monomers and noisy distortions of them), which replace the 256 of
-  the July set as the monomer basis. DCM has 19,395 dimers + 6,000 monomers, ACO 17,755 + 6,000.
+  quasi-random orientations in 0.5 Å shells from 3 to 6 Å, coarser shells out to 8 Å, an antiparallel enrichment
+  at short range, and rays that place points *on* the repulsive wall, up to the contact floor of every element
+  pair. Its fragments are 6,000 new monomer geometries per molecule (liquid-frame monomers, noisy distortions of
+  them and, for DCM, walkers sampled with earlier MP2 models), which replace the 256 of the July set as the monomer
+  basis. DCM has 19,395 dimers + 6,000 monomers, ACO 17,755 + 6,000.
 - **Bond-stretch labels.** Monomers only: pools of distorted monomers with stretched bonds, 1-D scans of every bond
   on the MP2 relaxed monomer (for DCM each C–H from 0.85 to 2.4 Å and each C–Cl from 1.4 to 2.8 Å; for ACO the
   methyl C–H, C=O and C–C bonds), and a 2-D C–H stretch × H–C–H bend grid. DCM has 10,352 labels, ACO 12,689.
@@ -194,7 +196,8 @@ writes the July keys plus `E_int`/`F_int`.
 `build_r1.py <mol>` turns the round-1 labels into training sets and puts these runs at the top of the scaling run
 list:
 
-- **Production retrain.** July train + r1sel + r1rand, 3 seeds, 600k steps.
+- **Round-1 retrain.** July train + r1sel + r1rand, 3 seeds, 600k steps. It was the production model before
+  the final set of section 2.5 replaced it.
 - **Selection ablation, equal QM cost.** July + r1rand (500 random liquid dimers plus their fragments) vs July + a
   random 500-dimer subset of r1sel (committee-selected, plus their fragments).
 
@@ -288,15 +291,15 @@ structure. It is computed in `coverage_plots.py` (`fig1_rc_theta_<mol>`) and rep
 picks are judged on this, not only on their r histogram.
 
 **(d) Holes along the bonds.** Sections (a)–(c) fill the *intermolecular* space. The July set and both liquid
-rounds keep every bond close to equilibrium; in the July DCM set every C–H lies between 1.01 and 1.17 Å. Beyond
-that range the model is unconstrained, and the earlier DCM models all turned over: a 1-D C–H scan rises to a
+rounds sample monomers near equilibrium; in the RI-MP2 DCM training set before the stretch labels, every C–H lay
+between 1.01 and 1.17 Å. Beyond that range the model is unconstrained, and the earlier DCM models all turned over: a 1-D C–H scan rises to a
 0.7–1.2 eV barrier at r_CH = 1.4–1.5 Å and then falls into a false well that does not exist in MP2. Classical MD
 at 300 K stays far from it. Path-integral beads at 300 K do not: the zero-point spread of H puts individual beads
 at r_CH = 1.5–1.7 Å, past the barrier. Hot classical MD finds it too, by dissociating the molecule. The
 bond-stretch labels of section 2.4 put MP2 data along and beyond the old barrier, so the fitted curve has to keep
 rising.
 
-Two tools find such holes on any checkpoint (see [Hole scans](../hole-scans.md)). They are on the
+Two tools find such holes on any checkpoint. They and their documentation page (`docs/hole-scans.md`) are on the
 `feat/holescan` branch, which is not merged into this one yet:
 
 ```bash
@@ -418,7 +421,8 @@ $PY -m karml.cli physnet-train --config $REPO/examples/mp2_acodcm/configs/aco_sm
 ls work_mp2_acodcm/runs/aco_smoke/   # aco_smoke_best.json  aco_smoke_final.json  aco_smoke_history.json ...
 ```
 
-Production training, one GPU, about 15 min alone or about 40 min when packed four to a GPU:
+Production recipe on the July data, one GPU, about 15 min alone or about 40 min when packed four to a GPU (for the
+final training set, override `--data` and `--valid-data` as in section 2.5):
 
 ```bash
 $PY -m karml.cli physnet-train --config $REPO/examples/mp2_acodcm/configs/aco_mp2_f32l1t2_scratch.yaml
@@ -482,10 +486,10 @@ sample the monomer geometries too, so monomer diversity grows with N as well.
 
 - F MAE, E MAE and E_int MAE on the MP2 test;
 - the same with liquid weighting (section 6);
-- once it exists, the liquid test set.
+- the liquid test set.
 
-On five points spanning ×16, a fit with a floor (a·N^−α + c) is only weakly identified. It becomes the primary
-fit once the 20k/50k selected sets are labelled.
+On five points spanning ×16, a fit with a floor (a·N^−α + c) is only weakly identified. Fit it on the final-data
+subsets, which span N = 2k to about 50k.
 
 **Caveat.** α from phase 0 is the exponent for *intermolecular configurations at fixed monomer diversity*: every
 subset reuses the same 205 train monomer geometries. Use it to rank cells and to fix S and the LR, not to predict
@@ -497,7 +501,7 @@ $PY $REPO/examples/mp2_acodcm/scripts/collect.py --eval-missing   # results/runs
 
 ## 6. Evaluation
 
-`eval_run.py` evaluates a checkpoint on the MP2 test split (`mp2test`) and, once it exists, on the liquid test set
+`eval_run.py` evaluates a checkpoint on the MP2 test split (`mp2test`) and on the liquid test set
 (`liquid`, read from `$MP2_ACODCM_LABELS/{mol}_test.npz` and brought onto the same E_ref):
 
 ```bash
@@ -523,7 +527,7 @@ It reports the following, in kcal/mol and kcal/mol/Å; force errors are per Cart
 
   Every weighted bin holds ≥ 120 test dimers. This turns the NMS test set into an estimate of the error the
   liquid sees, without new QM.
-- **Liquid test set.** It replaces the reweighting once labelled. It is the only test whose monomers are not shared
+- **Liquid test set.** It replaces the reweighting. It is the only test whose monomers are not shared
   with training.
 
   `eval_liquid.py` evaluates any checkpoint on it. The label files store dimers and fragments as triples with
@@ -587,9 +591,8 @@ stops at 7.5 Å, and why the liquid-weighted errors use r ≤ 8 Å.
 - no molecule dissociates in gas-phase PIMD at 600 K or in gas-phase classical MD at 1000 K. Before the stretch
   labels, 4 of 4 PIMD runs and 57 of 64 classical runs dissociated.
 
-The cost is in the liquid. The liquid-test E_int MAE of the 32/1/2 cell rose from about 0.17 to about
-0.23 kcal/mol, most likely because the same small model now also has to fit the stretched monomers. The larger 32/2/2 cell gives
-0.16–0.21 kcal/mol on the same data, so it is the candidate when the liquid error matters more than speed.
+The cost is in the liquid. The liquid-test E_int MAE of the 32/1/2 cell rose from about 0.17 kcal/mol (round-1
+data) to about 0.23 kcal/mol (final data). The larger 32/2/2 cell gives 0.16–0.21 kcal/mol on the final data.
 
 **Liquid MD.** A periodic ML/MM box follows the [liquid box workflow](../liquid-box-workflow.md); the model-specific
 part is only the checkpoint:
@@ -714,7 +717,7 @@ checkpoints. Structure `i` of rotated copy `k` is always rotated by `fixed_rotat
   July NMS set and the rigid scans. The max over copies of a component maximum swings much more than that, because a
   single large error vector is projected differently.
 
-**Check on the production models.** The check used the L = 1 checkpoints: 2 molecules × 3 seeds, K = 4, CPU,
+**Check on the July-data production models.** The check used the L = 1 checkpoints: 2 molecules × 3 seeds, K = 4, CPU,
 float32. Values are the max |rotated − unrotated| over the six runs, in kcal/mol and kcal/mol/Å.
 
 | set | E MAE | E_int MAE | F RMSE | F MAE (component) | per-structure max \|ΔE\| / \|ΔF\| |
