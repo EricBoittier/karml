@@ -109,6 +109,227 @@ def _merge_params(init_params, loaded_params):
     return result
 
 
+def _plan_step_training(max_steps, eval_every_steps, steps_per_pass, n_train_rows):
+    """Return ``(max_steps, eval_every_steps, n_blocks)`` for step-based training; one block = one evaluation."""
+    max_steps = int(max_steps)
+    eval_every_steps = int(eval_every_steps or 2000)
+    if eval_every_steps <= 0:
+        raise ValueError("eval_every_steps must be > 0")
+    n_blocks = -(-max_steps // eval_every_steps)
+    print(
+        f"Step-based training: {max_steps} optimizer steps, evaluation every "
+        f"{eval_every_steps} steps ({n_blocks} blocks; {steps_per_pass} steps per "
+        f"pass over {n_train_rows} train rows)",
+        flush=True,
+    )
+    return max_steps, eval_every_steps, n_blocks
+
+
+def _write_hybrid_mm_metadata(hybrid_mm, CKPT_DIR):
+    """Persist Mode A/C metadata next to the run so MD can warn on mismatch."""
+    import json
+
+    from karml.models.mm_charge_mode import hybrid_mm_metadata_dict
+    from karml.models.mm_lj_scales import (
+        cgenff_type_names_from_prm,
+        mm_lj_scales_metadata,
+    )
+
+    CKPT_DIR.mkdir(parents=True, exist_ok=True)
+    _meta = hybrid_mm_metadata_dict(hybrid_mm)
+    if bool(getattr(hybrid_mm, "learn_mm_lj_scales", False)):
+        try:
+            _names = cgenff_type_names_from_prm()
+            if len(_names) == len(hybrid_mm.master_sigmas):
+                _meta.update(
+                    mm_lj_scales_metadata(
+                        learn_mm_lj_scales=True,
+                        type_names=_names,
+                        sigma_bounds=hybrid_mm.mm_lj_sigma_scale_bounds,
+                        epsilon_bounds=hybrid_mm.mm_lj_epsilon_scale_bounds,
+                        trainable_mask=hybrid_mm.mm_lj_trainable_mask,
+                        type_frame_counts=hybrid_mm.mm_lj_type_frame_counts,
+                    )
+                )
+        except Exception as exc:  # pragma: no cover - PRM missing in some envs
+            print(f"WARNING: could not resolve CGenFF type names: {exc}", flush=True)
+    _meta_path = CKPT_DIR / "hybrid_mm.json"
+    with open(_meta_path, "w") as _mf:
+        json.dump(_meta, _mf, indent=2)
+        _mf.write("\n")
+    print(f"Wrote hybrid MM metadata to {_meta_path}", flush=True)
+
+
+def _rotated_validation_batches(valid_data, n_copies, batches_of, n_batches):
+    """Batches of ``n_copies`` fixed-seed rotated copies of the validation set."""
+    from karml.utils.rotations import fixed_rotations, rotate_structure_data
+
+    arrays = {k: np.asarray(v) for k, v in valid_data.items()}
+    n_valid = int(arrays["R"].shape[0])
+    rotated = [batches_of(rotate_structure_data(arrays, fixed_rotations(n_valid, k))) for k in range(n_copies)]
+    print(
+        f"Rotated validation: {n_copies} fixed-seed rotated copies of {n_valid} structures "
+        f"({n_batches} batches each); model selection on the rotated mean",
+        flush=True,
+    )
+    return rotated
+
+
+def _check_restart_charge_head(hybrid_mm, do_charges, cli_charges):
+    """Warn when a restart checkpoint disagrees on the charge head; raise when the MM charge mode needs one."""
+    if do_charges != cli_charges:
+        print(
+            f"WARNING: restart checkpoint has charges={do_charges} but this run "
+            f"was constructed with charges={cli_charges}. Using the checkpoint "
+            f"architecture (doCharges={do_charges}). For a charge head / "
+            f"--mm-charge-correction, start a fresh run (no --restart) with "
+            f"charges=true; you cannot graft a charge head onto a "
+            f"charges=false checkpoint by flipping the YAML flag.",
+            flush=True,
+        )
+    if hybrid_mm is not None and not do_charges:
+        from karml.models.mm_charge_mode import (
+            mm_charge_mode_needs_q_ml,
+            resolve_hybrid_mm_charge_mode,
+        )
+
+        _mode = resolve_hybrid_mm_charge_mode(
+            mm_charge_mode=getattr(hybrid_mm, "mm_charge_mode", None),
+            charge_correction=bool(
+                getattr(hybrid_mm, "charge_correction", False)
+            ),
+        )
+        if mm_charge_mode_needs_q_ml(_mode):
+            raise ValueError(
+                f"hybrid_mm.mm_charge_mode={_mode.value} requires a model with "
+                "a charge head, but the restart checkpoint has charges=False. "
+                "Start a fresh run with charges=true and the same "
+                "mm_charge_mode (omit --restart / restart: from the "
+                "charges=false hybrid checkpoint)."
+            )
+
+
+def _attach_frozen_lj_scales(params, sigma_scale, epsilon_scale):
+    """Attach fixed MM Lennard-Jones scales from a sidecar to a parameter tree."""
+    from karml.models.mm_lj_scales import attach_mm_lj_scales
+
+    return attach_mm_lj_scales(
+        params,
+        len(np.asarray(sigma_scale).reshape(-1)),
+        sigma_scale=np.asarray(sigma_scale, dtype=np.float32),
+        epsilon_scale=np.asarray(epsilon_scale, dtype=np.float32),
+    )
+
+
+def _filter_soft_well_pool(soft_well_pool, soft_well_cfg, model, params, hybrid_mm):
+    """Drop soft-well geometries whose teacher interaction energy is above the configured limit."""
+    n_before = soft_well_pool.n
+    n_keep = soft_well_pool.filter_by_teacher_e_int(
+        model.apply,
+        params,
+        hybrid_mm,
+        batch_size=int(soft_well_cfg.batch_size),
+        max_e_int_kcal=float(soft_well_cfg.pool_max_e_int_kcal),
+    )
+    print(
+        f"Soft-well pool filtered by teacher E_int≤"
+        f"{soft_well_cfg.pool_max_e_int_kcal:g} kcal/mol: "
+        f"{n_before} → {n_keep}",
+        flush=True,
+    )
+
+
+def _optimizer_step_count(state_):
+    """Optimizer update count (max over the chain's ``count`` leaves)."""
+    try:
+        import optax.tree_utils as _otu
+
+        counts = _otu.tree_get_all_with_path(state_, "count")
+        if counts:
+            return int(max(int(np.asarray(c)) for _, c in counts))
+    except Exception:  # pragma: no cover - exotic optimizer states
+        pass
+    return None
+
+
+def _endless_batches(stream_key, batches_of_pass):
+    """Endless batch stream: a fresh shuffle (same batching as epoch mode) per pass over the train set."""
+    while True:
+        stream_key, pass_key = jax.random.split(stream_key)
+        yield from batches_of_pass(pass_key)
+
+
+def _evaluate_rotated(valid_rot_batches, conversion, **eval_kwargs):
+    """Validation loss and MAEs on rotated copies: mean (``*_rot``) and maximum (``*_rot_max``) over the copies."""
+    import jax.numpy as jnp
+
+    copies = []
+    for batches in valid_rot_batches:
+        acc = jnp.zeros(4)
+        for i, batch in enumerate(batches):
+            vals = eval_step(batch=batch, **eval_kwargs)
+            acc = acc + (jnp.stack([jnp.asarray(v, jnp.float32).reshape(()) for v in vals]) - acc) / (i + 1)
+        copies.append(np.asarray(acc, dtype=np.float64))
+    copies = np.asarray(copies)  # (K, [loss, E, F, D])
+    conv = np.asarray([1.0, conversion["energy"], conversion["forces"], 1.0])
+    out = {}
+    for j, name in enumerate(("valid_loss", "valid_energy_mae", "valid_forces_mae", "valid_dipole_mae")):
+        out[f"{name}_rot"] = float(copies[:, j].mean() * conv[j])
+        out[f"{name}_rot_max"] = float(copies[:, j].max() * conv[j])
+    return out
+
+
+def _rotated_log_suffix(rot_res, conversion, n_copies, obj_key):
+    """Rotated-validation part of the streaming log line (empty when rotated validation is off)."""
+    if not rot_res:
+        return ""
+    e = _EV_TO_KCAL_MOL / conversion["energy"]
+    f = _EV_TO_KCAL_MOL / conversion["forces"]
+    return (
+        f" valid_E_MAE_rot={rot_res['valid_energy_mae_rot'] * e:.4f}"
+        f" (max {rot_res['valid_energy_mae_rot_max'] * e:.4f})"
+        f" valid_F_MAE_rot={rot_res['valid_forces_mae_rot'] * f:.4f}"
+        f" (max {rot_res['valid_forces_mae_rot_max'] * f:.4f})"
+        f" [K={n_copies}; best on {obj_key}]"
+    )
+
+
+def _write_final_lj_scales(hybrid_mm, ema_params, CKPT_DIR):
+    """Write the learned MM Lennard-Jones scales into the run's ``hybrid_mm.json``."""
+    from karml.models.mm_lj_scales import (
+        MM_LJ_EPSILON_SCALE_KEY,
+        MM_LJ_SIGMA_SCALE_KEY,
+        cgenff_type_names_from_prm,
+        write_mm_lj_scales_into_hybrid_mm_json,
+    )
+
+    if (
+        isinstance(ema_params, dict)
+        and MM_LJ_SIGMA_SCALE_KEY in ema_params
+        and MM_LJ_EPSILON_SCALE_KEY in ema_params
+    ):
+        try:
+            _names = cgenff_type_names_from_prm()
+        except Exception:
+            _names = [f"type_{i}" for i in range(len(hybrid_mm.master_sigmas))]
+        if len(_names) != len(hybrid_mm.master_sigmas):
+            _names = [f"type_{i}" for i in range(len(hybrid_mm.master_sigmas))]
+        write_mm_lj_scales_into_hybrid_mm_json(
+            CKPT_DIR / "hybrid_mm.json",
+            type_names=_names,
+            sigma_scale=ema_params[MM_LJ_SIGMA_SCALE_KEY],
+            epsilon_scale=ema_params[MM_LJ_EPSILON_SCALE_KEY],
+            sigma_bounds=hybrid_mm.mm_lj_sigma_scale_bounds,
+            epsilon_bounds=hybrid_mm.mm_lj_epsilon_scale_bounds,
+            trainable_mask=hybrid_mm.mm_lj_trainable_mask,
+            type_frame_counts=hybrid_mm.mm_lj_type_frame_counts,
+        )
+        print(
+            f"Wrote final MM LJ scales to {CKPT_DIR / 'hybrid_mm.json'}",
+            flush=True,
+        )
+
+
 def train_model(
     key,
     model,
@@ -443,18 +664,10 @@ def train_model(
     steps_per_pass = max(n_train_rows // int(batch_size), 1)
     step_mode = max_steps is not None and int(max_steps) > 0
     if step_mode:
-        max_steps = int(max_steps)
-        eval_every_steps = int(eval_every_steps or 2000)
-        if eval_every_steps <= 0:
-            raise ValueError("eval_every_steps must be > 0")
-        num_epochs = -(-max_steps // eval_every_steps)  # evaluation blocks
-        total_steps = max_steps
-        print(
-            f"Step-based training: {max_steps} optimizer steps, evaluation every "
-            f"{eval_every_steps} steps ({num_epochs} blocks; {steps_per_pass} steps per "
-            f"pass over {n_train_rows} train rows)",
-            flush=True,
+        max_steps, eval_every_steps, num_epochs = _plan_step_training(
+            max_steps, eval_every_steps, steps_per_pass, n_train_rows
         )
+        total_steps = max_steps
     else:
         total_steps = int(num_epochs) * steps_per_pass
     optimizer, transform, schedule_fn, optimizer_kwargs = get_optimizer(
@@ -508,38 +721,7 @@ def train_model(
     if not restart:
         CKPT_DIR.mkdir(parents=True, exist_ok=True)
     if hybrid_mm is not None:
-        # Persist Mode A/C metadata next to the run so MD can warn on mismatch.
-        import json
-
-        from karml.models.mm_charge_mode import hybrid_mm_metadata_dict
-        from karml.models.mm_lj_scales import (
-            cgenff_type_names_from_prm,
-            mm_lj_scales_metadata,
-        )
-
-        CKPT_DIR.mkdir(parents=True, exist_ok=True)
-        _meta = hybrid_mm_metadata_dict(hybrid_mm)
-        if bool(getattr(hybrid_mm, "learn_mm_lj_scales", False)):
-            try:
-                _names = cgenff_type_names_from_prm()
-                if len(_names) == len(hybrid_mm.master_sigmas):
-                    _meta.update(
-                        mm_lj_scales_metadata(
-                            learn_mm_lj_scales=True,
-                            type_names=_names,
-                            sigma_bounds=hybrid_mm.mm_lj_sigma_scale_bounds,
-                            epsilon_bounds=hybrid_mm.mm_lj_epsilon_scale_bounds,
-                            trainable_mask=hybrid_mm.mm_lj_trainable_mask,
-                            type_frame_counts=hybrid_mm.mm_lj_type_frame_counts,
-                        )
-                    )
-            except Exception as exc:  # pragma: no cover - PRM missing in some envs
-                print(f"WARNING: could not resolve CGenFF type names: {exc}", flush=True)
-        _meta_path = CKPT_DIR / "hybrid_mm.json"
-        with open(_meta_path, "w") as _mf:
-            json.dump(_meta, _mf, indent=2)
-            _mf.write("\n")
-        print(f"Wrote hybrid MM metadata to {_meta_path}", flush=True)
+        _write_hybrid_mm_metadata(hybrid_mm, CKPT_DIR)
 
     # Batches for the validation set need to be prepared only once.
     key, valid_shuffle_key = jax.random.split(key)
@@ -573,11 +755,6 @@ def train_model(
     if valid_rot_augment > 0:
         # Rotated validation: K fixed rotated copies, batched exactly like the unrotated set (same shuffle key,
         # augmentation off), built once. The unrotated reference is rebuilt without rot_augment as well.
-        from karml.utils.rotations import fixed_rotations, rotate_structure_data
-
-        _vnp = {k: np.asarray(v) for k, v in valid_data.items()}
-        _n_valid = int(_vnp["R"].shape[0])
-
         def _valid_batches_of(data_):
             if batch_method == "advanced":
                 return _prepare_batches({**kwargs, "data": data_, "rot_augment": False})
@@ -593,14 +770,8 @@ def train_model(
 
         if rot_augment:
             valid_batches = _valid_batches_of(valid_data)
-        for _k in range(valid_rot_augment):
-            valid_rot_batches.append(
-                _valid_batches_of(rotate_structure_data(_vnp, fixed_rotations(_n_valid, _k)))
-            )
-        print(
-            f"Rotated validation: {valid_rot_augment} fixed-seed rotated copies of {_n_valid} structures "
-            f"({len(valid_batches)} batches each); model selection on the rotated mean",
-            flush=True,
+        valid_rot_batches = _rotated_validation_batches(
+            valid_data, valid_rot_augment, _valid_batches_of, len(valid_batches)
         )
 
     dst_idx, src_idx = e3x.ops.sparse_pairwise_indices(num_atoms)
@@ -627,14 +798,7 @@ def train_model(
         and frozen_mm_lj_epsilon_scale is not None
         and not restart
     ):
-        from karml.models.mm_lj_scales import attach_mm_lj_scales
-
-        params = attach_mm_lj_scales(
-            params,
-            len(np.asarray(frozen_mm_lj_sigma_scale).reshape(-1)),
-            sigma_scale=np.asarray(frozen_mm_lj_sigma_scale, dtype=np.float32),
-            epsilon_scale=np.asarray(frozen_mm_lj_epsilon_scale, dtype=np.float32),
-        )
+        params = _attach_frozen_lj_scales(params, frozen_mm_lj_sigma_scale, frozen_mm_lj_epsilon_scale)
 
     # load from restart
     if restart:
@@ -666,36 +830,7 @@ def train_model(
         params = _merge_params(fresh_restart_params, params)
         ema_params = _merge_params(fresh_restart_params, ema_params)
         do_charges = bool(getattr(model, "charges", False))
-        if do_charges != cli_charges:
-            print(
-                f"WARNING: restart checkpoint has charges={do_charges} but this run "
-                f"was constructed with charges={cli_charges}. Using the checkpoint "
-                f"architecture (doCharges={do_charges}). For a charge head / "
-                f"--mm-charge-correction, start a fresh run (no --restart) with "
-                f"charges=true; you cannot graft a charge head onto a "
-                f"charges=false checkpoint by flipping the YAML flag.",
-                flush=True,
-            )
-        if hybrid_mm is not None and not do_charges:
-            from karml.models.mm_charge_mode import (
-                mm_charge_mode_needs_q_ml,
-                resolve_hybrid_mm_charge_mode,
-            )
-
-            _mode = resolve_hybrid_mm_charge_mode(
-                mm_charge_mode=getattr(hybrid_mm, "mm_charge_mode", None),
-                charge_correction=bool(
-                    getattr(hybrid_mm, "charge_correction", False)
-                ),
-            )
-            if mm_charge_mode_needs_q_ml(_mode):
-                raise ValueError(
-                    f"hybrid_mm.mm_charge_mode={_mode.value} requires a model with "
-                    "a charge head, but the restart checkpoint has charges=False. "
-                    "Start a fresh run with charges=true and the same "
-                    "mm_charge_mode (omit --restart / restart: from the "
-                    "charges=false hybrid checkpoint)."
-                )
+        _check_restart_charge_head(hybrid_mm, do_charges, cli_charges)
     # initialize
     else:
         ema_params = params
@@ -719,21 +854,9 @@ def train_model(
         frozen_mm_lj_sigma_scale is not None
         and frozen_mm_lj_epsilon_scale is not None
     ):
-        from karml.models.mm_lj_scales import attach_mm_lj_scales
-
         # Restart path: scales may be missing from the orbax tree.
-        params = attach_mm_lj_scales(
-            params,
-            len(np.asarray(frozen_mm_lj_sigma_scale).reshape(-1)),
-            sigma_scale=np.asarray(frozen_mm_lj_sigma_scale, dtype=np.float32),
-            epsilon_scale=np.asarray(frozen_mm_lj_epsilon_scale, dtype=np.float32),
-        )
-        ema_params = attach_mm_lj_scales(
-            ema_params,
-            len(np.asarray(frozen_mm_lj_sigma_scale).reshape(-1)),
-            sigma_scale=np.asarray(frozen_mm_lj_sigma_scale, dtype=np.float32),
-            epsilon_scale=np.asarray(frozen_mm_lj_epsilon_scale, dtype=np.float32),
-        )
+        params = _attach_frozen_lj_scales(params, frozen_mm_lj_sigma_scale, frozen_mm_lj_epsilon_scale)
+        ema_params = _attach_frozen_lj_scales(ema_params, frozen_mm_lj_sigma_scale, frozen_mm_lj_epsilon_scale)
         print(
             f"Frozen MM LJ scales from sidecar "
             f"({len(np.asarray(frozen_mm_lj_sigma_scale).reshape(-1))} types; "
@@ -742,20 +865,7 @@ def train_model(
         )
 
     if soft_well_pool is not None and soft_well_cfg is not None and hybrid_mm is not None:
-        n_before = soft_well_pool.n
-        n_keep = soft_well_pool.filter_by_teacher_e_int(
-            model.apply,
-            params,
-            hybrid_mm,
-            batch_size=int(soft_well_cfg.batch_size),
-            max_e_int_kcal=float(soft_well_cfg.pool_max_e_int_kcal),
-        )
-        print(
-            f"Soft-well pool filtered by teacher E_int≤"
-            f"{soft_well_cfg.pool_max_e_int_kcal:g} kcal/mol: "
-            f"{n_before} → {n_keep}",
-            flush=True,
-        )
+        _filter_soft_well_pool(soft_well_pool, soft_well_cfg, model, params, hybrid_mm)
 
     if best_loss is None or restart:
         best_loss = float('inf')
@@ -774,54 +884,26 @@ def train_model(
     print(f"Training loss will use doCharges={do_charges}", flush=True)
 
 
-    def _optimizer_step_count(state_):
-        """Optimizer update count (max over the chain's ``count`` leaves)."""
-        try:
-            import optax.tree_utils as _otu
-
-            counts = _otu.tree_get_all_with_path(state_, "count")
-            if counts:
-                return int(max(int(np.asarray(c)) for _, c in counts))
-        except Exception:  # pragma: no cover - exotic optimizer states
-            pass
-        return None
-
     global_step = _optimizer_step_count(opt_state) or 0
 
     if step_mode:
         key, stream_key = jax.random.split(key)
 
-        def _train_batch_stream(stream_key):
-            # Endless stream: a fresh shuffle (same batching as epoch mode) per pass.
-            while True:
-                stream_key, pass_key = jax.random.split(stream_key)
-                if batch_method == "advanced":
-                    _kw = {
-                        "key": pass_key,
-                        "data": train_data,
-                        "batch_size": batch_size,
-                        "num_atoms": num_atoms,
-                        "data_keys": data_keys,
-                        "rot_augment": rot_augment,
-                        "rot_perturbation": rot_perturbation,
-                    }
-                    if isinstance(batch_args_dict, dict):
-                        _kw.update(batch_args_dict)
-                    _pass = _prepare_batches(_kw)
-                else:
-                    _pass = _prepare_batches_default(
-                        pass_key,
-                        data=train_data,
-                        batch_size=batch_size,
-                        num_atoms=num_atoms,
-                        data_keys=data_keys,
-                        rot_augment=rot_augment,
-                        rot_perturbation=rot_perturbation,
-                    )
-                for _b in _pass:
-                    yield _b
+        def _train_pass(pass_key):
+            if batch_method != "advanced":
+                return _prepare_batches_default(
+                    pass_key,
+                    data=train_data,
+                    batch_size=batch_size,
+                    num_atoms=num_atoms,
+                    data_keys=data_keys,
+                    rot_augment=rot_augment,
+                    rot_perturbation=rot_perturbation,
+                )
+            # ``kwargs`` holds the same options for the validation set (advanced batch args included)
+            return _prepare_batches({**kwargs, "key": pass_key, "data": train_data})
 
-        train_stream = _train_batch_stream(stream_key)
+        train_stream = _endless_batches(stream_key, _train_pass)
         # Restarted step-mode runs resume at the block after the restored one.
         if restart and global_step:
             step = global_step // eval_every_steps + 1
@@ -1030,31 +1112,19 @@ def train_model(
 
             rot_res = {}
             if valid_rot_batches:
-                import jax.numpy as jnp
-
-                _copies = []
-                for _rb in valid_rot_batches:
-                    _acc = jnp.zeros(4)
-                    for i, batch in enumerate(_rb):
-                        _vals = eval_step(
-                            model_apply=model.apply,
-                            batch=batch,
-                            batch_size=batch_size,
-                            energy_weight=energy_weight,
-                            forces_weight=forces_weight,
-                            dipole_weight=dipole_weight,
-                            charges_weight=charges_weight,
-                            charges=do_charges,
-                            params=ema_params,
-                            hybrid_mm=hybrid_mm,
-                        )
-                        _acc = _acc + (jnp.stack([jnp.asarray(v, jnp.float32).reshape(()) for v in _vals]) - _acc) / (i + 1)
-                    _copies.append(np.asarray(_acc, dtype=np.float64))
-                _copies = np.asarray(_copies)  # (K, [loss, E, F, D])
-                _conv = np.asarray([1.0, conversion["energy"], conversion["forces"], 1.0])
-                for _j, _name in enumerate(("valid_loss", "valid_energy_mae", "valid_forces_mae", "valid_dipole_mae")):
-                    rot_res[f"{_name}_rot"] = float(_copies[:, _j].mean() * _conv[_j])
-                    rot_res[f"{_name}_rot_max"] = float(_copies[:, _j].max() * _conv[_j])
+                rot_res = _evaluate_rotated(
+                    valid_rot_batches,
+                    conversion,
+                    model_apply=model.apply,
+                    batch_size=batch_size,
+                    energy_weight=energy_weight,
+                    forces_weight=forces_weight,
+                    dipole_weight=dipole_weight,
+                    charges_weight=charges_weight,
+                    charges=do_charges,
+                    params=ema_params,
+                    hybrid_mm=hybrid_mm,
+                )
             epoch_timing.valid_s = time.perf_counter() - valid_t0
 
             _, transform_state = transform.update(
@@ -1232,15 +1302,7 @@ def train_model(
                     f"valid_E_MAE={float(_raw_valid_e_mae) * _EV_TO_KCAL_MOL:.4f} kcal/mol "
                     f"valid_F_MAE={float(_raw_valid_f_mae) * _EV_TO_KCAL_MOL:.4f} kcal/mol/A "
                     f"lr={float(lr_eff):.3g} t={epoch_length} step={global_step}"
-                    + (
-                        f" valid_E_MAE_rot={rot_res['valid_energy_mae_rot'] / conversion['energy'] * _EV_TO_KCAL_MOL:.4f}"
-                        f" (max {rot_res['valid_energy_mae_rot_max'] / conversion['energy'] * _EV_TO_KCAL_MOL:.4f})"
-                        f" valid_F_MAE_rot={rot_res['valid_forces_mae_rot'] / conversion['forces'] * _EV_TO_KCAL_MOL:.4f}"
-                        f" (max {rot_res['valid_forces_mae_rot_max'] / conversion['forces'] * _EV_TO_KCAL_MOL:.4f})"
-                        f" [K={valid_rot_augment}; best on {obj_key}]"
-                        if rot_res
-                        else ""
-                    ),
+                    + _rotated_log_suffix(rot_res, conversion, valid_rot_augment, obj_key),
                     flush=True,
                 )
                 sys.stderr.flush()  # Flush errors too
@@ -1261,38 +1323,7 @@ def train_model(
         console.print(timing_summary.format_means())
 
     if hybrid_mm is not None and bool(getattr(hybrid_mm, "learn_mm_lj_scales", False)):
-        from karml.models.mm_lj_scales import (
-            MM_LJ_EPSILON_SCALE_KEY,
-            MM_LJ_SIGMA_SCALE_KEY,
-            cgenff_type_names_from_prm,
-            write_mm_lj_scales_into_hybrid_mm_json,
-        )
-
-        if (
-            isinstance(ema_params, dict)
-            and MM_LJ_SIGMA_SCALE_KEY in ema_params
-            and MM_LJ_EPSILON_SCALE_KEY in ema_params
-        ):
-            try:
-                _names = cgenff_type_names_from_prm()
-            except Exception:
-                _names = [f"type_{i}" for i in range(len(hybrid_mm.master_sigmas))]
-            if len(_names) != len(hybrid_mm.master_sigmas):
-                _names = [f"type_{i}" for i in range(len(hybrid_mm.master_sigmas))]
-            write_mm_lj_scales_into_hybrid_mm_json(
-                CKPT_DIR / "hybrid_mm.json",
-                type_names=_names,
-                sigma_scale=ema_params[MM_LJ_SIGMA_SCALE_KEY],
-                epsilon_scale=ema_params[MM_LJ_EPSILON_SCALE_KEY],
-                sigma_bounds=hybrid_mm.mm_lj_sigma_scale_bounds,
-                epsilon_bounds=hybrid_mm.mm_lj_epsilon_scale_bounds,
-                trainable_mask=hybrid_mm.mm_lj_trainable_mask,
-                type_frame_counts=hybrid_mm.mm_lj_type_frame_counts,
-            )
-            print(
-                f"Wrote final MM LJ scales to {CKPT_DIR / 'hybrid_mm.json'}",
-                flush=True,
-            )
+        _write_final_lj_scales(hybrid_mm, ema_params, CKPT_DIR)
 
     # Return final model parameters, best objective value, and run checkpoint dir.
     return ema_params, best_loss, CKPT_DIR
