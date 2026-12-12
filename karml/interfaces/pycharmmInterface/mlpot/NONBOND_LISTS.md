@@ -274,6 +274,20 @@ The cadence and method of updating these lists depend on the **simulation runner
   - **Mechanism**: The outer loop calls `update_fn(pos, box=pbc_box_nl)` to calculate the updated neighbor lists at block boundaries.
   - **Compilation Staleness Fix**: JAX's JIT compiler captures closure dictionary variables like `_pbc_state` as static constants at JIT time. If the dynamic neighbor lists are not explicitly passed as arguments to the JITted step, the compiled graph freezes the first neighbor list forever. We resolved this by modifying the JAX-MD integrators (`sim`), the force function (`wrapped_force_fn`), and the energy function (`wrapped_energy_fn`) to accept `neighbor` as an explicit, dynamic keyword argument.
 
+### Sparse ML dimer set and the receptive-field criterion (JAX-MD fast path)
+
+With `--jaxmd-molpair-mm`, the molecule-pair Verlet list (`mm_molpair.MolPairMM._build_impl`) emits ML candidates with
+centroid distance `R_COM < mm_switch_on + skin` (skin 1 A; rebuilt when a centroid moves more than skin/2 - guard).
+In-graph, every step, the calculator keeps candidates with `R_COM < mm_switch_on` (`sparse_dimer_active_radius`,
+`KARML_ML_DIMER_ACTIVE_MARGIN` default 0) and packs them into `--ml-dimer-cap-auto` slots (start count x margin + 64).
+Each dimer is an isolated graph (`E_int = E_AB - E_A - E_B`), so the selection does not depend on the number of message
+passes T and there is no halo (a T x r_c halo is only needed for whole-system graphs).
+
+`--ml-pair-criterion dmin` (env `KARML_ML_PAIR_CRITERION=dmin`, opt-in) also requires the minimum A-B atom distance below
+the model cutoff r_c (`mlpot/ml_pair_criterion.py`): beyond it `E_int` is exactly zero for any T (refused for models with
+learned charges / EFA). With `mm_switch_on <= r_c` it selects the same set as the default (d_min < R_COM for rigid
+liquids, measured d_min <= 4.8 A at R_COM < 6 A in DCM); it prunes only when `mm_switch_on` exceeds the receptive field.
+
 ### Decomposed callback ignores Fortran pair indices
 
 [`DecomposedMlpotCalculator.calculate_charmm`](hybrid_mlpot.py) accepts `idxu`, `idxv`, `idxi`, `idxj` from Fortran but **does not use them**. ML and MM pairs are determined entirely in Python:

@@ -154,6 +154,14 @@ def train_model(
     soft_well_aux=None,
     frozen_mm_lj_sigma_scale=None,
     frozen_mm_lj_epsilon_scale=None,
+    max_steps=None,
+    eval_every_steps=None,
+    lr_warmup_steps=None,
+    lr_decay_steps=None,
+    lr_alpha=None,
+    on_best=None,
+    history_out=None,
+    valid_rot_augment: int = 0,
 ):
     """
     Train a PhysNetJax model with comprehensive logging and checkpointing.
@@ -249,6 +257,36 @@ def train_model(
         0.999.  Validation, checkpointing and restart all use the EMA weights,
         so this affects the saved model.  Set to ``0.0`` to disable EMA
         entirely (``ema_params`` then tracks the raw parameters exactly).
+
+    max_steps : int | None, optional
+        Step-based training: run exactly this many optimizer steps instead of
+        ``num_epochs`` passes.  Batches come from an endless stream that
+        reshuffles the train set at each pass, and validation/logging/checkpoint
+        logic runs every ``eval_every_steps`` steps (one "epoch" of the loop =
+        one evaluation block; ``epoch-K`` checkpoints are block K).  Avoids the
+        fixed per-epoch overhead dominating small train sets.
+    eval_every_steps : int | None, optional
+        Evaluation interval in step mode (default 2000).
+    lr_warmup_steps, lr_decay_steps, lr_alpha : optional
+        Passed to ``get_optimizer`` (``warmup_steps``/``decay_steps``/``alpha``)
+        for ``schedule_fn`` 'cosine_steps' / 'cosine'.  ``lr_decay_steps`` None
+        means the total number of optimizer steps of this run.
+    on_best : callable | None, optional
+        ``on_best(ema_params, info)`` is called each time the objective improves
+        (``info``: step, epoch, objective value, valid MAEs).
+    valid_rot_augment : int, optional
+        Rotated validation (opt-in, default 0 = off). With K > 0 the validation set is also evaluated as K
+        rotated copies: structure ``i`` of copy ``k`` is rotated by the fixed matrix
+        ``karml.utils.rotations.fixed_rotations(n_valid, k)[i]`` (seed 12345; R, F, D, Q rotated, E unchanged),
+        with the same batch layout and the same rotations at every evaluation. The unrotated validation is then
+        built without ``rot_augment``. ``valid_*_rot`` (mean over copies) and ``valid_*_rot_max`` (max over copies
+        of the per-copy value) are logged next to the unrotated ``valid_*`` values, and the objective (e.g.
+        ``valid_forces_mae``) is taken from the rotated mean. Note that per-component force MAEs are not
+        rotation invariant, so for an exactly equivariant model ``valid_forces_mae_rot`` and ``valid_forces_mae``
+        differ slightly when the errors are anisotropic in the data frame; energies agree to float32 noise.
+    history_out : list | None, optional
+        If a list is given, one dict per evaluation (step, epoch, lr, train/valid
+        loss and MAEs in kcal units) is appended to it.
 
     Returns
     -------
@@ -401,11 +439,32 @@ def train_model(
     # Initialize model parameters and optimizer state.
     key, init_key = jax.random.split(key)
 
+    n_train_rows = int(np.asarray(train_data["E"]).shape[0])
+    steps_per_pass = max(n_train_rows // int(batch_size), 1)
+    step_mode = max_steps is not None and int(max_steps) > 0
+    if step_mode:
+        max_steps = int(max_steps)
+        eval_every_steps = int(eval_every_steps or 2000)
+        if eval_every_steps <= 0:
+            raise ValueError("eval_every_steps must be > 0")
+        num_epochs = -(-max_steps // eval_every_steps)  # evaluation blocks
+        total_steps = max_steps
+        print(
+            f"Step-based training: {max_steps} optimizer steps, evaluation every "
+            f"{eval_every_steps} steps ({num_epochs} blocks; {steps_per_pass} steps per "
+            f"pass over {n_train_rows} train rows)",
+            flush=True,
+        )
+    else:
+        total_steps = int(num_epochs) * steps_per_pass
     optimizer, transform, schedule_fn, optimizer_kwargs = get_optimizer(
         learning_rate=learning_rate,
         schedule_fn=schedule_fn,
         optimizer=optimizer,
         transform=transform,
+        warmup_steps=lr_warmup_steps,
+        decay_steps=(int(lr_decay_steps) if lr_decay_steps else total_steps),
+        alpha=lr_alpha,
         **({} if clip_global is None else {"clip_global": float(clip_global)}),
     )
 
@@ -420,6 +479,8 @@ def train_model(
         "rot_perturbation": rot_perturbation,
         "training_units": dict(TRAINING_UNITS),
     }
+    if int(valid_rot_augment or 0) > 0:
+        train_params_dict["valid_rot_augment"] = int(valid_rot_augment)
     if batch_method == "advanced":
         train_params_dict.update(batch_args_dict)
     training_style_dict = {
@@ -506,6 +567,41 @@ def train_model(
         )
 
     print_shapes(valid_batches[0], name="Validation Batch[0]")
+
+    valid_rot_augment = int(valid_rot_augment or 0)
+    valid_rot_batches = []
+    if valid_rot_augment > 0:
+        # Rotated validation: K fixed rotated copies, batched exactly like the unrotated set (same shuffle key,
+        # augmentation off), built once. The unrotated reference is rebuilt without rot_augment as well.
+        from karml.utils.rotations import fixed_rotations, rotate_structure_data
+
+        _vnp = {k: np.asarray(v) for k, v in valid_data.items()}
+        _n_valid = int(_vnp["R"].shape[0])
+
+        def _valid_batches_of(data_):
+            if batch_method == "advanced":
+                return _prepare_batches({**kwargs, "data": data_, "rot_augment": False})
+            return _prepare_batches_default(
+                valid_shuffle_key,
+                data=data_,
+                batch_size=batch_size,
+                num_atoms=num_atoms,
+                data_keys=data_keys,
+                rot_augment=False,
+                rot_perturbation=rot_perturbation,
+            )
+
+        if rot_augment:
+            valid_batches = _valid_batches_of(valid_data)
+        for _k in range(valid_rot_augment):
+            valid_rot_batches.append(
+                _valid_batches_of(rotate_structure_data(_vnp, fixed_rotations(_n_valid, _k)))
+            )
+        print(
+            f"Rotated validation: {valid_rot_augment} fixed-seed rotated copies of {_n_valid} structures "
+            f"({len(valid_batches)} batches each); model selection on the rotated mean",
+            flush=True,
+        )
 
     dst_idx, src_idx = e3x.ops.sparse_pairwise_indices(num_atoms)
     fresh_params = model.init(
@@ -678,6 +774,59 @@ def train_model(
     print(f"Training loss will use doCharges={do_charges}", flush=True)
 
 
+    def _optimizer_step_count(state_):
+        """Optimizer update count (max over the chain's ``count`` leaves)."""
+        try:
+            import optax.tree_utils as _otu
+
+            counts = _otu.tree_get_all_with_path(state_, "count")
+            if counts:
+                return int(max(int(np.asarray(c)) for _, c in counts))
+        except Exception:  # pragma: no cover - exotic optimizer states
+            pass
+        return None
+
+    global_step = _optimizer_step_count(opt_state) or 0
+    best_step = None
+
+    if step_mode:
+        key, stream_key = jax.random.split(key)
+
+        def _train_batch_stream(stream_key):
+            # Endless stream: a fresh shuffle (same batching as epoch mode) per pass.
+            while True:
+                stream_key, pass_key = jax.random.split(stream_key)
+                if batch_method == "advanced":
+                    _kw = {
+                        "key": pass_key,
+                        "data": train_data,
+                        "batch_size": batch_size,
+                        "num_atoms": num_atoms,
+                        "data_keys": data_keys,
+                        "rot_augment": rot_augment,
+                        "rot_perturbation": rot_perturbation,
+                    }
+                    if isinstance(batch_args_dict, dict):
+                        _kw.update(batch_args_dict)
+                    _pass = _prepare_batches(_kw)
+                else:
+                    _pass = _prepare_batches_default(
+                        pass_key,
+                        data=train_data,
+                        batch_size=batch_size,
+                        num_atoms=num_atoms,
+                        data_keys=data_keys,
+                        rot_augment=rot_augment,
+                        rot_perturbation=rot_perturbation,
+                    )
+                for _b in _pass:
+                    yield _b
+
+        train_stream = _train_batch_stream(stream_key)
+        # Restarted step-mode runs resume at the block after the restored one.
+        if restart and global_step:
+            step = global_step // eval_every_steps + 1
+
     live_context = Live(auto_refresh=False) if console is not None else nullcontext()
     with live_context as live:
         # Train for 'num_epochs' epochs.
@@ -705,7 +854,14 @@ def train_model(
             ):
                 kwargs.update(batch_args_dict)
 
-            if batch_method == "advanced":
+            if step_mode:
+                import itertools
+
+                _n_block = min(eval_every_steps, max_steps - global_step)
+                if _n_block <= 0:
+                    break
+                train_batches = itertools.islice(train_stream, _n_block)
+            elif batch_method == "advanced":
                 train_batches = _prepare_batches(kwargs)
             else:
                 train_batches = _prepare_batches_default(
@@ -803,6 +959,7 @@ def train_model(
                     distill_dipole=distill_dipole,
                     debug=True,
                 )
+                global_step += 1
                 if (
                     frozen_mm_lj_sigma_scale is not None
                     and frozen_mm_lj_epsilon_scale is not None
@@ -871,10 +1028,40 @@ def train_model(
                 valid_forces_mae += (forces_mae - valid_forces_mae) / (i + 1)
                 valid_dipoles_mae += (dipole_mae - valid_dipoles_mae) / (i + 1)
             jax.block_until_ready(valid_loss)
+
+            rot_res = {}
+            if valid_rot_batches:
+                import jax.numpy as jnp
+
+                _copies = []
+                for _rb in valid_rot_batches:
+                    _acc = jnp.zeros(4)
+                    for i, batch in enumerate(_rb):
+                        _vals = eval_step(
+                            model_apply=model.apply,
+                            batch=batch,
+                            batch_size=batch_size,
+                            energy_weight=energy_weight,
+                            forces_weight=forces_weight,
+                            dipole_weight=dipole_weight,
+                            charges_weight=charges_weight,
+                            charges=do_charges,
+                            params=ema_params,
+                            hybrid_mm=hybrid_mm,
+                        )
+                        _acc = _acc + (jnp.stack([jnp.asarray(v, jnp.float32).reshape(()) for v in _vals]) - _acc) / (i + 1)
+                    _copies.append(np.asarray(_acc, dtype=np.float64))
+                _copies = np.asarray(_copies)  # (K, [loss, E, F, D])
+                _conv = np.asarray([1.0, conversion["energy"], conversion["forces"], 1.0])
+                for _j, _name in enumerate(("valid_loss", "valid_energy_mae", "valid_forces_mae", "valid_dipole_mae")):
+                    rot_res[f"{_name}_rot"] = float(_copies[:, _j].mean() * _conv[_j])
+                    rot_res[f"{_name}_rot_max"] = float(_copies[:, _j].max() * _conv[_j])
             epoch_timing.valid_s = time.perf_counter() - valid_t0
 
             _, transform_state = transform.update(
-                updates=params, state=transform_state, value=valid_loss
+                updates=params,
+                state=transform_state,
+                value=(rot_res["valid_loss_rot"] if rot_res else valid_loss),
             )
 
             # Raw (pre-conversion) values, kept so the streaming line below can
@@ -890,7 +1077,9 @@ def train_model(
             train_energy_mae *= conversion["energy"]
             train_forces_mae *= conversion["forces"]
             scale = transform_state.scale
-            slr = schedule_fn(epoch)
+            # LR of the last update of this epoch/block (the schedule is indexed by
+            # optimizer step; it used to be evaluated at the epoch number).
+            slr = schedule_fn(max(global_step - 1, 0))
             lr_eff = scale * slr
 
             train_time = time.time()
@@ -918,12 +1107,48 @@ def train_model(
             ckp = CKPT_DIR / f"epoch-{epoch}"
             save_time = time.strftime("%H:%M:%S", time.gmtime(time.time()))
 
-            improved = obj_res[objective] < best_loss
+            obj_key = objective
+            if rot_res:
+                obj_res.update(rot_res)
+                if f"{objective}_rot" in obj_res:
+                    obj_key = f"{objective}_rot"
+            improved = obj_res[obj_key] < best_loss
             if improved:
-                best_loss = obj_res[objective]
+                best_loss = obj_res[obj_key]
+                best_step = global_step
                 epochs_without_improvement = 0
+                if on_best is not None:
+                    on_best(
+                        ema_params,
+                        {
+                            "step": int(global_step),
+                            "epoch": int(epoch),
+                            "objective": objective,
+                            "value": float(best_loss),
+                            "valid_energy_mae": float(valid_energy_mae),
+                            "valid_forces_mae": float(valid_forces_mae),
+                            **rot_res,
+                        },
+                    )
             else:
                 epochs_without_improvement += 1
+            if history_out is not None:
+                history_out.append(
+                    {
+                        "epoch": int(epoch),
+                        "step": int(global_step),
+                        "lr": float(lr_eff),
+                        "train_loss": float(train_loss),
+                        "valid_loss": float(valid_loss),
+                        "train_energy_mae": float(train_energy_mae),
+                        "train_forces_mae": float(train_forces_mae),
+                        "valid_energy_mae": float(valid_energy_mae),
+                        "valid_forces_mae": float(valid_forces_mae),
+                        "wall_s": float(time.time() - start_time),
+                        "improved": bool(improved),
+                        **rot_res,
+                    }
+                )
 
             should_save = save_every_epoch or (best and improved)
             best_ = improved and best
@@ -940,6 +1165,7 @@ def train_model(
                     "ema_params": ema_params,
                     "params": params,
                     "epoch": epoch,
+                    "step": int(global_step),
                     "opt_state": opt_state,
                     "best_loss": best_loss,
                     "lr_eff": lr_eff,
@@ -1007,7 +1233,16 @@ def train_model(
                     f"best={float(best_loss):.6g} "
                     f"valid_E_MAE={float(_raw_valid_e_mae) * _EV_TO_KCAL_MOL:.4f} kcal/mol "
                     f"valid_F_MAE={float(_raw_valid_f_mae) * _EV_TO_KCAL_MOL:.4f} kcal/mol/A "
-                    f"lr={float(lr_eff):.3g} t={epoch_length}",
+                    f"lr={float(lr_eff):.3g} t={epoch_length} step={global_step}"
+                    + (
+                        f" valid_E_MAE_rot={rot_res['valid_energy_mae_rot'] / conversion['energy'] * _EV_TO_KCAL_MOL:.4f}"
+                        f" (max {rot_res['valid_energy_mae_rot_max'] / conversion['energy'] * _EV_TO_KCAL_MOL:.4f})"
+                        f" valid_F_MAE_rot={rot_res['valid_forces_mae_rot'] / conversion['forces'] * _EV_TO_KCAL_MOL:.4f}"
+                        f" (max {rot_res['valid_forces_mae_rot_max'] / conversion['forces'] * _EV_TO_KCAL_MOL:.4f})"
+                        f" [K={valid_rot_augment}; best on {obj_key}]"
+                        if rot_res
+                        else ""
+                    ),
                     flush=True,
                 )
                 sys.stderr.flush()  # Flush errors too

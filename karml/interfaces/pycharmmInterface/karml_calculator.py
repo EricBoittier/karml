@@ -888,6 +888,7 @@ def setup_calculator(
     ml_dimer_active_margin: Optional[float] = None,
     ml_dimer_centroid_nl: Optional[bool] = None,
     ml_dimer_centroid_nl_skin: Optional[float] = None,
+    ml_pair_criterion: Optional[str] = None,
     mm_r_min: Optional[float] = None,
     jax_md_capacity_multiplier: float = DEFAULT_JAX_MD_CAPACITY_MULTIPLIER,
     jax_md_capacity_growth_factor: float = 1.5,
@@ -1006,6 +1007,12 @@ def setup_calculator(
         ml_dimer_centroid_nl_skin: Centroid-list skin in Å (default 1.0; env
             ``KARML_ML_DIMER_CENTROID_NL_SKIN_A``). Rebuilt when a centroid has
             moved more than skin/2 or the box changed.
+        ml_pair_criterion: ``com`` (default; env ``KARML_ML_PAIR_CRITERION``)
+            or ``dmin``: the sparse ML dimer set additionally requires the
+            minimum A-B atom distance below the model cutoff (E_int is exactly
+            zero otherwise, for any number of message passes; see
+            ``mlpot.ml_pair_criterion``). Opt-in; refused for models with
+            learned charges / EFA.
         mm_r_min: Optional inner cutoff (Å) for MM neighbor list. Pairs with dimer
             COM distance < mm_r_min are excluded. Defaults: complementary_handoff=False
             -> mm_switch_on * 0.9; complementary_handoff=True -> (mm_switch_on - ml_switch_width) * 0.9
@@ -1903,6 +1910,19 @@ def setup_calculator(
         cutoff_params.ml_switch_width,
         margin=ml_dimer_active_margin,
     )
+    # Receptive-field criterion (opt-in): also drop dimers whose A-B minimum atom distance is >= the model cutoff.
+    from karml.interfaces.pycharmmInterface.mlpot.ml_pair_criterion import (
+        dimer_min_distance as _dimer_min_distance,
+        receptive_cutoff_from_config as _receptive_cutoff,
+        resolve_ml_pair_criterion as _resolve_ml_pair_criterion,
+    )
+    _ml_pair_rc = None
+    if _resolve_ml_pair_criterion(ml_pair_criterion) == "dmin":
+        if MODEL is None:
+            raise ValueError("--ml-pair-criterion dmin needs a PhysNet-type ML model")
+        _ml_pair_rc = _receptive_cutoff(MODEL)
+        print(f"[ml-pair-criterion] dmin: ML dimers need R_COM < mm_switch_on AND d_min(A,B) < r_c = {_ml_pair_rc:.3f} A",
+              flush=True)
     # Per-pair-type switching (KARML_SWITCH_BY_SIZE, JSON {molecule size: [mm_switch_on, ml_switch_width,
     # mm_switch_width]}, e.g. '{"27": [13.5, 1.5, 5.0]}' for 1-octanol). A dimer takes the entry with the larger
     # mm_switch_on of its two molecules; sizes not listed keep the global values, so a table without the sizes
@@ -3131,6 +3151,9 @@ def setup_calculator(
                 c_pos, c_z, _, c_na, c_nb = _dimer_arrays(cand_safe)
                 com_dists = jax.vmap(_dimer_com_dist, in_axes=(0, 0, 0))(c_pos, c_na, c_nb)
                 active_mask = cand_valid & (com_dists < (active_radius if dimer_active_r_jnp is None else dimer_active_r_jnp[cand_safe]))
+                if _ml_pair_rc is not None:
+                    active_mask = active_mask & (
+                        jax.vmap(_dimer_min_distance, in_axes=(0, 0, 0))(c_pos, c_na, c_nb) < _ml_pair_rc)
                 if dimer_ct_jnp is not None:   # contact-switched dimers: ML weight is zero for rho >= contact_on
                     rho = jax.vmap(_contact_softmin, in_axes=(0, 0, 0, 0, None, None))(
                         c_pos, c_na, c_nb, c_z > 1, _contact_beta, _contact_kmax)
@@ -3141,6 +3164,9 @@ def setup_calculator(
                 com_dists = jax.vmap(_dimer_com_dist, in_axes=(0, 0, 0))(
                     dimer_positions, dimer_n_a, dimer_n_b)
                 active_mask = com_dists < (active_radius if dimer_active_r_jnp is None else dimer_active_r_jnp)
+                if _ml_pair_rc is not None:
+                    active_mask = active_mask & (
+                        jax.vmap(_dimer_min_distance, in_axes=(0, 0, 0))(dimer_positions, dimer_n_a, dimer_n_b) < _ml_pair_rc)
                 if dimer_ct_jnp is not None:
                     rho = jax.vmap(_contact_softmin, in_axes=(0, 0, 0, 0, None, None))(
                         dimer_positions, dimer_n_a, dimer_n_b, dimer_atomic > 1, _contact_beta, _contact_kmax)
