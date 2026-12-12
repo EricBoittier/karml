@@ -155,6 +155,8 @@ nav:
       - API reference: api.md
   - Development:
       - Contributor guide: development.md
+      - Agent skills: agent-skills.md
+      - Reference values and molecule viewer: reference-data.md
       - Scientific code policy: scientific-code.md
       - Scientific claim evidence policy: evidence-policy.md
       - Releasing: releasing.md

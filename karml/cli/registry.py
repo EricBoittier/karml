@@ -42,6 +42,13 @@ COMMAND_REGISTRY: tuple[CommandSpec, ...] = (
     CommandSpec("mpi-check", "karml.cli.run.mpi_check", "Validate OpenMPI/CHARMM/mpi4py for MLpot"),
     CommandSpec("mpi-launch", "karml.cli.run.mpi_launch", "Launch OpenMPI with an explicit JAX execution policy"),
     CommandSpec("doctor", "karml.cli.doctor", "Is this machine ready? (JAX, CHARMM, Packmol)"),
+    CommandSpec("view", "karml.cli.view", "Draw a structure as text (--text) or open it in a terminal viewer (moltui, asciimol)"),
+    CommandSpec("reference", "karml.cli.reference", "Reference values with citations (NIST WebBook, PubChem)"),
+    CommandSpec(
+        "install-skills",
+        "karml.cli.install_skills",
+        "Install karml agent skills (Claude Code, Cursor, opencode, Codex)",
+    ),
     CommandSpec("health-check", "karml.cli.run.health_check", "Validate KARML/PyCHARMM/JAX interface health"),
     CommandSpec("env", "karml.cli.env", "Find resolved/bundled checkpoints and CHARMM paths"),
     CommandSpec("warmup-mlpot-jax", "karml.cli.run.warmup_mlpot_jax", "Serial JAX JIT warmup for MLpot"),

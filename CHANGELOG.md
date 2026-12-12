@@ -10,6 +10,23 @@ and versioning process.
 
 ## [Unreleased]
 
+### Added
+
+- **Agent skills** (`karml install-skills`, `karml.agent_skills`): four skills shipped with the package (getting started, PhysNet training,
+  hole scans, VPT2) and a command that installs them for Claude Code, Cursor, opencode and the shared agents folder read by Codex, for the
+  user or for one project. Installed skills that differ from the bundled copy are kept unless `--force` is given.
+- **`/karml` slash command**: the skill `karml` runs the karml command line from a slash command, followed by an optional request in plain
+  words; an opencode command file is installed with it.
+- **Reference values** (`karml reference`, `karml.reference`): rows of the NIST Chemistry WebBook (thermochemistry, phase change, ion
+  energetics, vibrational fundamentals) and PubChem experimental properties, each with units, method, citation, URL and retrieval time.
+  Nothing is averaged or converted; not-found and ambiguous names are structured failures with a nonzero exit code.
+- **Terminal molecule viewer** (`karml view`, `karml.viewers`): opens a structure or trajectory in an installed TUI viewer (moltui,
+  asciimol), converting other formats to extended XYZ with ASE.
+  `karml view FILE --text` (`karml.molview_text`) prints a still braille picture instead, with no viewer or interactive terminal; pictures are coloured by element or by molecule (`--color-by`, `--color`), and `--json` adds the coloured runs, the formula and the frame and molecule counts.
+- **Claude Code panel** (`karml-panel`, a separate plugin: `/plugin install karml-panel --marketplace EricBoittier/karml-panel`): a pane with the commands by task, the flags of the command in
+  use, machine checks and reference look-ups.
+- `karml commands --json`: the grouped command list in machine-readable form.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added

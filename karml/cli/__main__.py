@@ -208,6 +208,18 @@ def main():
         from . import doctor
         return doctor.main(args.args)
 
+    elif command == "view":
+        from . import view
+        return view.main(args.args)
+
+    elif command == "reference":
+        from . import reference
+        return reference.main(args.args)
+
+    elif command == "install-skills":
+        from . import install_skills
+        return install_skills.main(args.args)
+
     elif command == "health-check":
         from .run import health_check
         sys.argv = ["karml health-check"] + args.args

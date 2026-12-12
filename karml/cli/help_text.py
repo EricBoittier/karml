@@ -86,6 +86,9 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[CommandInfo, ...]], ...] = (
         (
             CommandInfo("configure", "Interactive wizard for YAML configs & Snakemake"),
             CommandInfo("env", "Find resolved/bundled checkpoints and CHARMM paths"),
+            CommandInfo("view", "Draw a structure as text (--text) or open it in a terminal viewer (moltui, asciimol)"),
+            CommandInfo("reference", "Reference values with citations (NIST WebBook, PubChem)"),
+            CommandInfo("install-skills", "Install karml agent skills (Claude Code, Cursor, opencode, Codex)"),
             CommandInfo("commands", "Browse all subcommands (grouped)"),
             CommandInfo("examples", "Copy-paste example invocations"),
             CommandInfo("completion", "Shell tab-completion setup"),
