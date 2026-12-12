@@ -350,6 +350,7 @@ include = ["karml*"]
 [tool.setuptools.package-data]
 karml = [
     "py.typed",
+    "models/published_models.json",
     "data/qcml/atomic_reference_energies.json",
     "data/charmm/crystal_image.str",
     "data/charmm/trialanine-water-smoke.extxyz",

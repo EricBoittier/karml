@@ -152,6 +152,16 @@ def _bundled_checkpoints() -> list[dict[str, Any]]:
         return []
 
 
+def _published_models() -> dict[str, Any] | None:
+    """Published checkpoints on the Hugging Face Hub and which of them are in the local cache."""
+    try:
+        from karml.models.published import published_models_report
+
+        return published_models_report()
+    except Exception:
+        return None
+
+
 def collect_env_report() -> dict[str, Any]:
     phys_ckpt, phys_source = _resolve_karml_ckpt()
     spooky_ckpt, spooky_source = _resolve_spooky_ckpt()
@@ -183,6 +193,7 @@ def collect_env_report() -> dict[str, Any]:
         else None,
         "md_system_defaults_doc": str((_repo_root() / "docs" / "md-system-configs.md").resolve()),
         "bundled_checkpoints": _bundled_checkpoints(),
+        "published_models": _published_models(),
         "model_defaults": {
             "physnet": {
                 "name": "PhysNet / Joint MLpot",
@@ -288,6 +299,18 @@ def render_env_report(report: dict[str, Any]) -> str:
         if len(bundled) > 12:
             lines.append(f"  ... and {len(bundled) - 12} more")
 
+    published = report.get("published_models")
+    if published:
+        lines.append("")
+        lines.append(f"Published models (Hugging Face): {published['url']}")
+        lines.append(f"  revision:   {published['revision'][:12]}  (manifest of {published['manifest_created']})")
+        lines.append(f"  cache:      {published['cache']}")
+        lines.append(f"  downloaded: {published['n_downloaded']} of {published['n_models']}")
+        for model in published["models"]:
+            if model["downloaded"]:
+                lines.append(f"    hf:{model['name']}  ->  {model['checkpoint']}")
+        lines.append("  List all: karml env --models    Download: karml env --fetch <name>    Use: --checkpoint hf:<name>")
+
     exports = export_lines(report)
     if exports:
         lines.append("")
@@ -316,11 +339,72 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print export lines only (for eval \"$(karml env --export)\").",
     )
+    parser.add_argument(
+        "--models",
+        action="store_true",
+        help="List the published models on the Hugging Face Hub and whether each is downloaded (no network).",
+    )
+    parser.add_argument(
+        "--fetch",
+        action="append",
+        metavar="NAME",
+        help="Download a published model into the cache and verify its SHA-256; repeat for several, 'all' for every model.",
+    )
     return parser
+
+
+def _models_main(args: argparse.Namespace) -> int:
+    from karml.models.published import PublishedModelError, fetch_model, load_index, published_models_report
+
+    failed = 0
+    fetched: list[dict[str, Any]] = []
+    if args.fetch:
+        index = load_index()
+        names = list(index["models"]) if "all" in args.fetch else list(dict.fromkeys(args.fetch))
+        for name in names:
+            try:
+                records = fetch_model(name, index=index)
+            except PublishedModelError as exc:
+                failed += 1
+                fetched.append({"model": name, "status": "error", "message": str(exc)})
+                if not args.json:
+                    print(f"ERROR  {exc}", file=sys.stderr)
+                continue
+            bad = [r for r in records if r.action == "failed"]
+            failed += bool(bad)
+            fetched.append({
+                "model": name,
+                "status": "incomplete" if bad else "ok",
+                "downloaded": sum(r.action == "downloaded" for r in records),
+                "present": sum(r.action == "present" for r in records),
+                "failed": [r.to_dict() for r in bad],
+            })
+            if not args.json:
+                done = fetched[-1]
+                print(f"{'FAILED' if bad else 'OK':<7}{name}: {done['downloaded']} downloaded, {done['present']} already present"
+                      + (f", {len(bad)} failed ({bad[0].file}: {bad[0].detail})" if bad else ""))
+    report = published_models_report()
+    if args.json:
+        print(json.dumps({"published_models": report, "fetch": fetched, "n_failed": failed}, indent=2))
+        return 1 if failed else 0
+    if args.models:
+        print(f"Published models: {report['url']}  (revision {report['revision'][:12]})")
+        print(f"Cache: {report['cache']}   downloaded: {report['n_downloaded']} of {report['n_models']}")
+        family = None
+        for model in sorted(report["models"], key=lambda m: (m["family"] or "", m["name"])):
+            if model["family"] != family:
+                family = model["family"]
+                print(f"\n{family}:")
+            mark = "x" if model["downloaded"] else " "
+            print(f"  [{mark}] {model['name']:<28} {model['size_bytes'] / 1e6:6.2f} MB  {model['title']}")
+        print("\nDownload: karml env --fetch <name>     Use: --checkpoint hf:<name>")
+    return 1 if failed else 0
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.models or args.fetch:
+        return _models_main(args)
     report = collect_env_report()
     if args.export:
         for line in export_lines(report):

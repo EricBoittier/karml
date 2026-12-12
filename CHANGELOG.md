@@ -10,6 +10,13 @@ and versioning process.
 
 ## [Unreleased]
 
+### Added
+
+- **Published models from the Hugging Face Hub** (`karml.models.published`): `karml env` shows the model repository, its pinned revision, the
+  cache folder and the downloaded models; `karml env --models` lists all published models (offline), `karml env --fetch <name>` downloads one
+  and verifies every file against the bundled SHA-256 index, and `--checkpoint hf:<name>` loads it from the cache. Nothing is downloaded
+  implicitly during a run.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added

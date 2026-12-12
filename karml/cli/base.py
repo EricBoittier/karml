@@ -186,6 +186,15 @@ def resolve_checkpoint_paths(arg: Path | str | None) -> Tuple[Path, Path]:
     else:
         candidate = arg
 
+    if arg is not None and str(arg).startswith("hf:"):
+        # A published model on the Hugging Face Hub, from the local cache (karml env --fetch <name>).
+        from karml.models.published import PublishedModelError, resolve_published_checkpoint
+
+        try:
+            candidate = resolve_published_checkpoint(str(arg))
+        except PublishedModelError as exc:
+            sys.exit(str(exc))
+
     if not candidate.exists():
         if arg is not None:
             hf_ckpt = _try_resolve_bundled_hf_checkpoint(arg)
@@ -196,7 +205,8 @@ def resolve_checkpoint_paths(arg: Path | str | None) -> Tuple[Path, Path]:
                 f"Checkpoint not found: {candidate}. "
                 "For bundled HF portable weights use an alias such as "
                 "best-forces, karml-default, or neutral_best_forces, "
-                "or pass a path to a .json / Orbax directory."
+                "or pass a path to a .json / Orbax directory. "
+                "Published models: karml env --models, then --checkpoint hf:<name>."
             )
 
     candidate = candidate.resolve()
