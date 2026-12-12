@@ -230,6 +230,9 @@ CHARMMSETUP
 *.xyz
 !karml/data/molecules/dcm.xyz
 !examples/pet_mad_etoh_pbc/etoh.xyz
+# LSD worked example (docs/examples/own-residue-and-pair-potential.md)
+!examples/lsd_dimer/*.xyz
+!examples/lsd_dimer/dimer/*.xyz
 *.png
 !docs/images/**/*.png
 !docs/plot-style-gallery-assets/*.png

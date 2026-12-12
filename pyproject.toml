@@ -250,6 +250,11 @@ chem = [
     "sphynx>=0.0.3",
 ]
 
+# karml make-res --smiles (a new residue by analogy to CGenFF)
+custom-residue = [
+    "rdkit",
+]
+
 # Data processing
 data = [
     "polars",

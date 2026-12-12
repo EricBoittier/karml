@@ -6,8 +6,10 @@ Usage:
     karml make-res --list-residues
     karml make-res --res CYBZ
     karml make-res --res CYBZ --skip-energy-show
+    karml make-res --smiles 'CC(=O)Nc1ccc(O)cc1' --name PARA --out para [--build]
 
-Requires: CHARMM, PyCHARMM (charmm-interface) for --res; --list-residues needs only the RTF.
+Requires: CHARMM, PyCHARMM (charmm-interface) for --res and --build; --list-residues needs only the
+RTF; --smiles needs RDKit.
 """
 
 import sys
@@ -26,6 +28,11 @@ def main() -> int:
 
         show_cgenff_residue_list(pager=not args.no_pager)
         return 0
+
+    if args.smiles:
+        from karml.cli.make.make_res import smiles_loop
+
+        return smiles_loop(args)
 
     t0 = time.perf_counter()
     try:

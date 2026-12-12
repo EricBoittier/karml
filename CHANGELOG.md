@@ -10,6 +10,19 @@ and versioning process.
 
 ## [Unreleased]
 
+### Added
+
+- `karml make-res --smiles '<SMILES>' --name NAME [--out DIR] [--build]`: a new residue for a
+  molecule CGenFF does not have. Atom types, charges and missing bonded parameters are assigned by
+  analogy to CGenFF (`karml/interfaces/cgenff_analogy.py`; not CGenFF program output). `--build`
+  builds and minimises it through PyCHARMM. Needs RDKit (`pip install 'karml[custom-residue]'`).
+- Worked example `docs/examples/own-residue-and-pair-potential.md` with `examples/lsd_dimer/`.
+
+### Fixed
+
+- `karml make-res --res NAME` finds residues from `KARML_CGENFF_EXTRA_RTF` / `KARML_CGENFF_EXTRA_PRM`,
+  as the README says it does.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added

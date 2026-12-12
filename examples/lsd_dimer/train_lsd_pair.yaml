@@ -1,0 +1,43 @@
+# TEMPLATE, not run. karml physnet-train --config train_lsd_pair.yaml
+# Monomer + dimer PhysNet for LSD. Model and schedule are those of
+# examples/mp2_acodcm/configs/aco_mp2_f32l1t2_scratch.yaml (acetone, 10 atoms per monomer);
+# only data paths, tag, batch_size and the step counts differ. Nothing here has been tuned
+# for a 49-atom molecule.
+# R, Z, N, E, F (eV, eV/A, force = -gradient); pad 98. Names as written by karml fix-and-split.
+data: data/splits/energies_forces_dipoles_train.npz
+valid_data: data/splits/energies_forces_dipoles_valid.npz
+ckpt_dir: runs/lsd_pair
+tag: lsd_pair
+seed: 0
+# model
+features: 32
+max_degree: 1
+num_iterations: 2
+num_basis_functions: 16
+n_res: 3
+cutoff: 6.0
+zbl: true
+use_energy_bias: true
+charges: false
+max_atomic_number: 8              # H, C, N, O
+# loss and optimisation
+energy_weight: 1.0
+forces_weight: 52.91
+batch_size: 8                     # rows of up to 98 atoms; the acetone recipe uses 32 rows of 20
+learning_rate: 0.0005
+ema_decay: 0.999
+objective: valid_forces_mae
+transform: none
+schedule_fn: cosine_steps
+lr_warmup_steps: 1000
+lr_alpha: 0.01
+max_steps: 600000
+eval_every_steps: 2000
+num_epochs: 1                     # ignored when max_steps is set
+early_stop_patience: null
+save_every_epoch: false
+best: false
+export_best_json: true            # writes runs/lsd_pair/lsd_pair_best.json
+conversion:                       # printed MAE in kcal/mol; the data stay in eV
+  energy: 23.060549
+  forces: 23.060549

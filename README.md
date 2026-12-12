@@ -86,7 +86,7 @@ karml make-res --res ETOH
 karml make-box --n 8 --box-size 18 --solvent TIP3
 ```
 
-A name missing from that list is built at [CHARMM-GUI](https://www.charmm-gui.org/). Any CHARMM topology is fine when its atom types are valid parameter names. `KARML_CGENFF_EXTRA_RTF` is that topology, and `KARML_CGENFF_EXTRA_PRM` is the matching parameter file when those names are not already in the bundled set. `make-res --res` then uses the `RESI` name from the file.
+For a name missing from that list, `karml make-res --smiles '<SMILES>' --name NAME` writes a topology and the missing parameters by analogy to CGenFF (a starting point to validate, not CGenFF program output; needs RDKit), or the residue is built at [CHARMM-GUI](https://www.charmm-gui.org/). Any CHARMM topology is fine when its atom types are valid parameter names. `KARML_CGENFF_EXTRA_RTF` is that topology, and `KARML_CGENFF_EXTRA_PRM` is the matching parameter file when those names are not already in the bundled set. `make-res --res` then uses the `RESI` name from the file.
 
 ### Q2. How can I distil a pair potential from a foundation model?
 

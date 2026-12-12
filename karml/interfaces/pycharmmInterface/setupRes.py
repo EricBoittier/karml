@@ -104,9 +104,21 @@ def generate_residue(resid) -> None:
         read_cgenff_prm,
     )
 
+    from karml.interfaces.pycharmmInterface.cgenff_residues import (
+        extra_cgenff_prm_paths,
+        extra_cgenff_rtf_paths,
+    )
+    from karml.interfaces.pycharmmInterface.nbonds_config import _rtf_path_for_append
+
     with charmm_relaxed_bomlev(CGENFF_PRM_BOMLEV):
         read.rtf(CGENFF_RTF)
+        # Residues from KARML_CGENFF_EXTRA_RTF (e.g. written by make-res --smiles) are
+        # appended as read_cgenff_toppar does, so --res finds them too.
+        for extra in extra_cgenff_rtf_paths():
+            read.rtf(_rtf_path_for_append(extra), append=True)
         read_cgenff_prm(bomlev=False)
+        for extra_prm in extra_cgenff_prm_paths():
+            read_cgenff_prm(prm_path=extra_prm, append=True, bomlev=False)
     read.sequence_string(resid)
     gen.new_segment(seg_name=resid, setup_ic=True)
     ic_prm_fill(replace_all=True)
