@@ -426,6 +426,10 @@ def main():
         from .misc import analyze_liquid
         return analyze_liquid.main(args.args)
 
+    elif command == "sample":
+        from .misc import sample
+        return sample.main(args.args)
+
     elif command == "sample-diverse-xyz":
         from karml.generate.sample import sample_diverse_xyz
         sys.argv = ["karml sample-diverse-xyz"] + args.args

@@ -110,6 +110,7 @@ nav:
       - SO3LR / DES dimers — chemical space & LJ coverage: des-so3lr-dimers.md
       - Dimer scans (DCM / ACO): functionality/dimer_scans/README.md
       - Internal-coordinate scans (ic-scan): ic-scan-design.md
+      - Hole scans & ring-polymer bead sampling: hole-scans.md
       - Orientation scan plots (path atlas): functionality/orient_scan_plots.md
   - Hybrid ML/MM potentials:
       - sections/hybrid-potentials.md

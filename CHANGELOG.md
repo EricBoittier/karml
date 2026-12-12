@@ -10,6 +10,18 @@ and versioning process.
 
 ## [Unreleased]
 
+### Added
+
+- **`karml sample bond-scan`**: hole-finding scans of every symmetry-unique bond, bend, X–H stretch × bend grid and
+  dimer contact. Bonds come from covalent radii, and equivalent bonds are merged by a geometric isometry test.
+  Rigid scans are the default; relaxed scans are optional. Checkpoints are evaluated in float64. The detector flags
+  false wells, wall turnovers, energies below the minimum and non-monotonic curves, each with a severity. Outputs are a
+  JSON report, training-contract npz files and ORCA inputs. See `docs/hole-scans.md`.
+- **`karml sample pimd-beads`**: ring-polymer bead sampling as an active-learning probe. It uses a built-in JAX RPMD
+  integrator (normal modes, PILE-L; P = 1 gives classical Langevin MD) or reads i-PI bead files. Configurations are
+  scored by committee force spread, by bond lengths beyond the training range and by scan barriers, then picked by
+  FPS for labelling.
+
 ## [0.1.0] - 2026-11-22
 
 ### Added

@@ -169,6 +169,11 @@ COMMAND_REGISTRY: tuple[CommandSpec, ...] = (
         "Neat-liquid MD analysis (density, RDF, MSD, plots)",
     ),
     CommandSpec(
+        "sample",
+        "karml.cli.misc.sample",
+        "Hole-finding samplers: bond-scan, pimd-beads (active learning)",
+    ),
+    CommandSpec(
         "sample-diverse-xyz",
         "karml.generate.sample",
         "Pick diverse structures (SOAP) → NPZ",
