@@ -111,6 +111,11 @@ COMMAND_REGISTRY: tuple[CommandSpec, ...] = (
         "karml.cli.misc.mode_check",
         "Monomer/cluster FD, X–H stretch, vib, kick (+ PBC FD)",
     ),
+    CommandSpec(
+        "vpt2",
+        "karml.cli.misc.vpt2_cli",
+        "VPT2 anharmonic frequencies (exact JAX derivatives; PySCF reference)",
+    ),
     CommandSpec("physnet-train", "karml.cli.make.make_training", "Train PhysNet message-passing model (E/F)"),
     CommandSpec(
         "label-acquire",
@@ -167,6 +172,11 @@ COMMAND_REGISTRY: tuple[CommandSpec, ...] = (
         "analyze-liquid",
         "karml.cli.misc.analyze_liquid",
         "Neat-liquid MD analysis (density, RDF, MSD, plots)",
+    ),
+    CommandSpec(
+        "sample",
+        "karml.cli.misc.sample",
+        "Hole-finding samplers: bond-scan, pimd-beads (active learning)",
     ),
     CommandSpec(
         "sample-diverse-xyz",

@@ -317,6 +317,10 @@ def main():
         from .misc import mode_check
         return mode_check.main(args.args)
 
+    elif command == "vpt2":
+        from .misc import vpt2_cli
+        return vpt2_cli.main(args.args)
+
     elif command == "physnet-train":
         from .make import make_training
         sys.argv = ["karml physnet-train"] + args.args
@@ -425,6 +429,10 @@ def main():
     elif command == "analyze-liquid":
         from .misc import analyze_liquid
         return analyze_liquid.main(args.args)
+
+    elif command == "sample":
+        from .misc import sample
+        return sample.main(args.args)
 
     elif command == "sample-diverse-xyz":
         from karml.generate.sample import sample_diverse_xyz

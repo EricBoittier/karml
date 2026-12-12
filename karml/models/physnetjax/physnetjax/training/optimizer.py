@@ -56,6 +56,72 @@ else:  # pragma: no cover - executed when optional deps missing
     base_transform = _missing  # type: ignore[assignment]
 
 
+NO_PLATEAU_TRANSFORMS = ("none", "identity", "off", "no_plateau", "constant")
+
+
+def no_plateau_transform():
+    """Identity LR-scale transform: state carries ``scale == 1`` forever.
+
+    Drop-in for ``optax.contrib.reduce_on_plateau`` in the PhysNet training loop,
+    which reads ``transform_state.scale`` every step and calls
+    ``transform.update(updates=..., state=..., value=valid_loss)`` once per
+    evaluation.  Selected with ``transform: none`` (YAML/CLI) or
+    ``transform=False``.
+    """
+    if optax is None or jnp is None:
+        raise ModuleNotFoundError("jax and optax are required for no_plateau_transform")
+    from typing import NamedTuple
+
+    class NoPlateauState(NamedTuple):
+        scale: Any
+
+    def init_fn(params):
+        del params
+        return NoPlateauState(scale=jnp.asarray(1.0, dtype=jnp.float32))
+
+    def update_fn(updates, state, params=None, **extra_args):
+        del params, extra_args
+        return updates, state
+
+    return optax.GradientTransformationExtraArgs(init_fn, update_fn)
+
+
+def make_schedule(
+    name: str,
+    learning_rate: float,
+    *,
+    warmup_steps: int | None = None,
+    decay_steps: int | None = None,
+    alpha: float | None = None,
+):
+    """Build a named optax schedule.  ``cosine_steps`` is the fixed-step recipe.
+
+    ``cosine_steps``: linear warmup 0 -> ``learning_rate`` over ``warmup_steps``,
+    then cosine decay to ``alpha * learning_rate`` at step ``decay_steps``
+    (``decay_steps`` counts the warmup, i.e. it is the total number of optimizer
+    steps of the run; the LR stays at ``alpha * learning_rate`` afterwards).
+    """
+    if name == "cosine_steps":
+        if decay_steps is None or int(decay_steps) <= 0:
+            raise ValueError("schedule_fn 'cosine_steps' needs decay_steps > 0 (total optimizer steps)")
+        warm = int(warmup_steps or 0)
+        if warm >= int(decay_steps):
+            raise ValueError(f"warmup_steps ({warm}) must be < decay_steps ({decay_steps})")
+        a = 0.01 if alpha is None else float(alpha)
+        if warm == 0:
+            return optax.schedules.cosine_decay_schedule(
+                init_value=learning_rate, decay_steps=int(decay_steps), alpha=a
+            )
+        return optax.schedules.warmup_cosine_decay_schedule(
+            init_value=0.0,
+            peak_value=learning_rate,
+            warmup_steps=warm,
+            decay_steps=int(decay_steps),
+            end_value=a * learning_rate,
+        )
+    raise ValueError(f"unknown schedule name {name!r}")
+
+
 def get_optimizer(
     learning_rate: float = 0.001,
     schedule_fn: Any = None,
@@ -68,6 +134,9 @@ def get_optimizer(
     rtol: float = 1e-4,
     accumulation_size: int = 5,
     min_scale: float = 0.01,
+    warmup_steps: int | None = None,
+    decay_steps: int | None = None,
+    alpha: float | None = None,
     **kwargs,
 ):
     """
@@ -122,6 +191,12 @@ def get_optimizer(
     - 'cosine': Cosine decay
     - 'warmup_cosine': Warmup cosine decay
     - 'constant': Constant learning rate
+    - 'cosine_steps': linear warmup (``warmup_steps``) then cosine decay to
+      ``alpha * learning_rate`` at ``decay_steps`` (= total optimizer steps)
+
+    ``transform``: None or 'reduce_on_plateau' -> optax.contrib.reduce_on_plateau
+    (None keeps the historical default); 'none'/'identity'/'off' or False -> no
+    plateau scaling (scale fixed at 1); an optax transform object is used as is.
     
     Supported optimizer strings:
     - 'adam': Adam optimizer
@@ -169,8 +244,19 @@ def get_optimizer(
                 init_value=learning_rate, end_value=0.0, power=1.0, transition_steps=100
             )
         elif schedule_fn == "cosine":
+            # Historical default 5000 steps / alpha 0.3; overridable now.
             _schedule_fn = optax.schedules.cosine_decay_schedule(
-                init_value=learning_rate, decay_steps=5000, alpha=0.3
+                init_value=learning_rate,
+                decay_steps=int(decay_steps) if decay_steps else 5000,
+                alpha=0.3 if alpha is None else float(alpha),
+            )
+        elif schedule_fn == "cosine_steps":
+            _schedule_fn = make_schedule(
+                "cosine_steps",
+                learning_rate,
+                warmup_steps=warmup_steps,
+                decay_steps=decay_steps,
+                alpha=alpha,
             )
         elif schedule_fn == "warmup_cosine":
             _schedule_fn = optax.schedules.warmup_cosine_decay_schedule(
@@ -187,9 +273,12 @@ def get_optimizer(
                 f"Invalid schedule_fn: {schedule_fn}. Must be None, a valid optax.Schedule object, "
                 f"or one of the supported string options ('warmup', 'cosine_annealing', 'exponential', etc.)."
             )
-    else:
+    elif callable(schedule_fn):
+        # A user-supplied optax schedule is used as is (it used to be silently
+        # replaced by a constant schedule).
         _schedule_fn = schedule_fn
-        _schedule_fn = optax.schedules.constant_schedule(learning_rate)
+    else:
+        raise ValueError(f"Invalid schedule_fn of type {type(schedule_fn).__name__}")
 
     if optimizer is None:
         _optimizer = optax.chain(
@@ -220,7 +309,11 @@ def get_optimizer(
     #         f"or one of the supported string options ('adam', 'adamw', 'amsgrad')."
     #     )
 
-    if transform is None:
+    if transform is False or (
+        isinstance(transform, str) and transform.lower() in NO_PLATEAU_TRANSFORMS
+    ):
+        _transform = no_plateau_transform()
+    elif transform is None:
         _transform = optax.contrib.reduce_on_plateau(
             patience=patience,
             cooldown=cooldown,
@@ -243,18 +336,15 @@ def get_optimizer(
         else:
             raise ValueError(
                 f"Invalid transform: {transform}. Must be None, a valid optax.GradientTransformation object, "
-                f"or one of the supported string options ('reduce_on_plateau')."
+                f"or one of the supported string options ('reduce_on_plateau', 'none')."
             )
 
+    elif hasattr(transform, "init") and hasattr(transform, "update"):
+        # A user-supplied optax transform is used as is (it used to be silently
+        # replaced by reduce_on_plateau).
+        _transform = transform
     else:
-        _transform = optax.contrib.reduce_on_plateau(
-            patience=5,
-            cooldown=5,
-            factor=0.9,
-            rtol=1e-4,
-            accumulation_size=5,
-            min_scale=0.01,
-        )
+        raise ValueError(f"Invalid transform of type {type(transform).__name__}")
 
     optimizer_kwargs = {
         "optimizer": optimizer,
@@ -264,6 +354,9 @@ def get_optimizer(
         "transform": transform,
         "reduce_transform": _transform,
         "clip_global": clip_global,
+        "warmup_steps": warmup_steps,
+        "decay_steps": decay_steps,
+        "alpha": alpha,
         "b1": 0.9,
         "b2": 0.99,
         "eps": 1e-3,

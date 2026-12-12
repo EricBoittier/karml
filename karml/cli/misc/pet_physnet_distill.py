@@ -29,7 +29,6 @@ from pathlib import Path
 from karml.distill.acetone_pool import (
     DIMER_ATOMS,
     POOL_PRESETS,
-    PRESET_SMOKE,
     AcetonePoolConfig,
     build_acetone_pool,
     pool_config_for_preset,

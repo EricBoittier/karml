@@ -50,10 +50,12 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[CommandInfo, ...]], ...] = (
                 "PET-MAD interaction slices, surfaces, and trimer leftover",
             ),
             CommandInfo("ic-scan", "Bond/angle/dihedral scans (1D or N-D) for QM/ML"),
+            CommandInfo("sample", "Hole finding: bond-scan defects, PIMD-bead active learning"),
             CommandInfo(
                 "mode-check",
                 "Monomer/cluster FD, X–H stretch, vib, kick (+ PBC FD)",
             ),
+            CommandInfo("vpt2", "VPT2 anharmonic frequencies, Fermi resonances, ZPE"),
         ),
     ),
     (
