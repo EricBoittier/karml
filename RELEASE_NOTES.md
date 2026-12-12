@@ -1,19 +1,23 @@
-# karml 0.2.0
+# karml 0.3.0a1
 
-This release adds the code that trained and analysed the final RI-MP2 models for liquid dichloromethane and acetone. See `CHANGELOG.md` for the full history.
+A pre-release that adds residues for molecules CGenFF does not have. See `CHANGELOG.md` for the full history.
 
 ## Highlights
-- Step-based PhysNet training with a fixed cosine learning-rate schedule (`karml physnet-train`, `max_steps`), rotation augmentation and
-  rotated validation. The training and evaluation scripts are in `examples/mp2_acodcm/`.
-- `karml vpt2`: harmonic and VPT2 anharmonic frequencies from exact derivatives of a karml potential.
-- `karml sample bond-scan` and `karml sample pimd-beads`: scans and ring-polymer sampling that look for false wells and other holes in a trained potential.
-- `--ml-pair-criterion dmin` (opt-in): skips ML dimers that lie outside the model cutoff.
+- `karml make-res --smiles '<SMILES>' --name NAME [--out DIR] [--build]`: writes a CHARMM topology, the bonded parameters CGenFF lacks, a start
+  geometry and a report for a molecule given as SMILES. Atom types come from a rule-based typer, charges from a lookup among CGenFF residues, and
+  missing parameters are copied from the closest existing ones with a penalty. `--build` builds and minimises the residue through PyCHARMM.
+  Needs RDKit (`pip install 'karml[custom-residue]'`).
+- `karml make-res --res NAME` reads `KARML_CGENFF_EXTRA_RTF` / `KARML_CGENFF_EXTRA_PRM`, so a residue made this way can be built by name.
+- A worked example for LSD: `docs/examples/own-residue-and-pair-potential.md` and `examples/lsd_dimer/`.
 
-Defaults of the v0.1.0 simulation engines are unchanged.
+## Why this is a pre-release
+- The residues are assigned **by analogy** and are not output of the CGenFF program: validate types, charges and the copied parameters against
+  the CGenFF program and QM before production use. The command prints this on every run and writes it into `report.json`.
+- Re-typing CGenFF's own 940 residues from their connectivity gives 803 exactly, 54 with at least one different atom type and 83 that the rules
+  do not cover. Supported elements: H, C, N, O, S, P, F, Cl, Br, I.
+- `make-box` and `md-system` were not run with a residue made by `--smiles` for this release.
 
-## Not in this release
-- The i-PI client used for path-integral simulations (PR #11), the learned-charges work and the Ewald-tail variants.
-- The analytic lattice virial in the CHARMM CPT path stays experimental and not validated (`KARML_CHARMM_LATTICE_VIRIAL=1`).
+Everything else is as in 0.2.0.
 
 ## Licences
 karml's own code is MIT (`LICENSE`), except `karml/vpt2/algebra.py`, which is derived from pyVPT2 (BSD-3-Clause; licence text shipped with the
