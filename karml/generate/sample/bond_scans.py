@@ -805,7 +805,7 @@ def flagged_points(scan_entry: dict, *, margin: float | None = None, max_points:
 
 def write_scan_outputs(report: dict, scans: Sequence[Scan], out_dir: str | Path, *, pad: int | None = None,
                        orca: bool = False, orca_keywords: str = DEFAULT_ORCA_KEYWORDS, orca_nprocs: int = 4,
-                       orca_maxcore: int = 3000, max_flagged_per_scan: int = 25) -> dict:
+                       orca_maxcore: int = 3000, max_flagged_per_scan: int = 25, orca_gpu: bool = False) -> dict:
     """Write ``report.json``, ``scans.npz`` (every rigid point), ``flagged.npz`` (+ ORCA inputs)."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -840,7 +840,7 @@ def write_scan_outputs(report: dict, scans: Sequence[Scan], out_dir: str | Path,
             Rp = np.array(flR)
             paths = write_orca_inputs(out / "orca", Rp, np.repeat(Z[None], len(Rp), 0), np.full(len(Rp), len(Z)),
                                       stem="flagged", keywords=orca_keywords, nprocs=orca_nprocs,
-                                      maxcore=orca_maxcore)
+                                      maxcore=orca_maxcore, gpu=orca_gpu)
             files["orca_inputs"] = len(paths)
     files["n_flagged"] = len(flR)
     report["files"] = files

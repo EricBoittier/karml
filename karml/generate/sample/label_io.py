@@ -31,7 +31,7 @@ end
   MaxIter 300
   ConvForced true
 end
-
+{gpu}
 * xyz {charge} {mult}
 {xyz}
 *
@@ -45,17 +45,33 @@ def _symbol(z: int) -> str:
 
 
 def render_orca_input(R, Z, *, keywords: str = DEFAULT_ORCA_KEYWORDS, nprocs: int = 4, maxcore: int = 3000,
-                      charge: int = 0, mult: int = 1) -> str:
-    """One ORCA input (xyz block in Angstrom) for an unpadded geometry."""
+                      charge: int = 0, mult: int = 1, gpu: bool = False) -> str:
+    """One ORCA input (xyz block in Angstrom) for an unpadded geometry.
+
+    ``gpu=True`` adds ``%method UseGPU true end`` (ORCA 7). The keywords must then name an RI-JK
+    level with a JK fitting basis; otherwise :class:`OrcaGpuSettingsError` is raised and nothing
+    is written. RI-JK and RIJCOSX are different levels: do not mix their labels in one data set.
+    """
+    gpu_block = ""
+    if gpu:
+        from karml.interfaces.qc_backends.orca_program import orca_gpu_block
+
+        gpu_block = "\n" + orca_gpu_block(keywords) + "\n"
     R = np.asarray(R, dtype=float)
     Z = np.asarray(Z, dtype=int)
     xyz = "\n".join(f"  {_symbol(z):2s} {x:14.8f} {y:14.8f} {w:14.8f}" for z, (x, y, w) in zip(Z, R) if z > 0)
-    return _ORCA_TEMPLATE.format(kw=keywords, nprocs=nprocs, maxcore=maxcore, charge=charge, mult=mult, xyz=xyz)
+    return _ORCA_TEMPLATE.format(kw=keywords, nprocs=nprocs, maxcore=maxcore, charge=charge, mult=mult, xyz=xyz,
+                                 gpu=gpu_block)
 
 
 def write_orca_inputs(out_dir: str | Path, R, Z, N, *, stem: str = "geom", keywords: str = DEFAULT_ORCA_KEYWORDS,
-                      nprocs: int = 4, maxcore: int = 3000, rows: Iterable[int] | None = None) -> list[Path]:
+                      nprocs: int = 4, maxcore: int = 3000, rows: Iterable[int] | None = None,
+                      gpu: bool = False) -> list[Path]:
     """Write ``<stem>_<row>.inp`` for each row of padded arrays ``R`` (B, pad, 3), ``Z`` (B, pad), ``N``."""
+    if gpu:   # check the level before creating anything
+        from karml.interfaces.qc_backends.orca_program import orca_gpu_block
+
+        orca_gpu_block(keywords)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     R, Z, N = np.asarray(R), np.asarray(Z), np.asarray(N)
@@ -63,7 +79,7 @@ def write_orca_inputs(out_dir: str | Path, R, Z, N, *, stem: str = "geom", keywo
     for i in (range(len(N)) if rows is None else rows):
         n = int(N[i])
         p = out / f"{stem}_{i:06d}.inp"
-        p.write_text(render_orca_input(R[i, :n], Z[i, :n], keywords=keywords, nprocs=nprocs, maxcore=maxcore))
+        p.write_text(render_orca_input(R[i, :n], Z[i, :n], keywords=keywords, nprocs=nprocs, maxcore=maxcore, gpu=gpu))
         paths.append(p)
     return paths
 

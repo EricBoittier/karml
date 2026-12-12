@@ -161,6 +161,17 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Custom ORCA input template with {xyz},{method},{basis},{charge},{mult} placeholders",
     )
+    parser.add_argument("--orca-exe", type=Path, help="Full path of the ORCA program (default: $ORCA, then `orca` on PATH)")
+    parser.add_argument("--orca-pal", type=int, help="ORCA MPI processes (%%pal nprocs; default 1)")
+    parser.add_argument(
+        "--orca-keywords",
+        help="Extra ORCA simple-input keywords for the default input, e.g. 'RI-JK def2/JK'",
+    )
+    parser.add_argument(
+        "--orca-gpu",
+        action="store_true",
+        help="ORCA 7: add '%%method UseGPU true end'. Needs an RI-JK level with a JK fitting basis (see --orca-keywords)",
+    )
     parser.add_argument(
         "--molpro-template",
         type=Path,
@@ -196,8 +207,17 @@ def _config_from_args(args: argparse.Namespace, cli_backends: list[BackendSpec])
                 opts["xc"] = args.functional
             if args.basis:
                 opts["basis"] = args.basis
-            if args.orca_template and name in {"orca", "orca_qm"}:
-                opts["template"] = str(args.orca_template)
+            if name in {"orca", "orca_qm"}:
+                if args.orca_template:
+                    opts["template"] = str(args.orca_template)
+                if args.orca_exe:
+                    opts["orca_exe"] = str(args.orca_exe)
+                if args.orca_pal:
+                    opts["pal"] = args.orca_pal
+                if args.orca_keywords:
+                    opts["extra_keywords"] = args.orca_keywords
+                if args.orca_gpu:
+                    opts["gpu"] = True
             if args.molpro_template and name == "molpro":
                 opts["template"] = str(args.molpro_template)
             backends.append(backend_from_dict(opts))

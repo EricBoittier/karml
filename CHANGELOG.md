@@ -10,6 +10,20 @@ and versioning process.
 
 ## [Unreleased]
 
+### Added
+
+- **ORCA 7 and its GPU path** (`karml.interfaces.qc_backends.orca_program`, [docs](docs/orca7.md)): `--orca-gpu` on `karml sample` and
+  `karml cross-check` adds `%method UseGPU true end`. ORCA 7.0 uses the GPU for RI-JK only, so the option requires an RI-JK level with a JK
+  fitting basis and refuses RIJCOSX, RI-J and range-separated hybrids instead of changing the level of theory.
+- `karml cross-check`: `--orca-exe`, `--orca-pal`, `--orca-keywords`.
+- ORCA runs record the program version, the number of MPI processes and normal termination (`OrcaQMBackend.run_info`).
+
+### Fixed
+
+- **ORCA is checked before it is run.** `orca` on `PATH` can be another program (the GNOME screen reader on Linux desktops). The cross-check
+  backend now verifies the program, uses its absolute path (needed for parallel runs) and adds ORCA's own library folder to the environment.
+- The default ORCA input of the cross-check backend had a duplicated geometry header with unfilled placeholders and no closing `*`.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added

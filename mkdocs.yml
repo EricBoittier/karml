@@ -155,6 +155,7 @@ nav:
       - API reference: api.md
   - Development:
       - Contributor guide: development.md
+      - ORCA 7 and GPUs: orca7.md
       - Scientific code policy: scientific-code.md
       - Scientific claim evidence policy: evidence-policy.md
       - Releasing: releasing.md

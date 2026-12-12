@@ -38,6 +38,10 @@ def _add_orca(p: argparse.ArgumentParser) -> None:
     g.add_argument("--orca-keywords", default=DEFAULT_ORCA_KEYWORDS, help="ORCA simple-input line")
     g.add_argument("--orca-nprocs", type=int, default=4)
     g.add_argument("--orca-maxcore", type=int, default=3000)
+    g.add_argument("--orca-gpu", action="store_true",
+                   help="add '%%method UseGPU true end' (ORCA 7). Needs an RI-JK level with a JK fitting basis in "
+                        "--orca-keywords, e.g. '! RI-MP2 def2-TZVP def2-TZVP/C def2/JK RI-JK TightSCF EnGrad'; "
+                        "RI-JK is a different level from the default RIJCOSX, so do not mix their labels")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -164,7 +168,7 @@ def _bond_scan(args) -> int:
                        train_ranges=ranges)
     files = bs.write_scan_outputs(rep, scans, args.out, pad=args.pad, orca=args.orca,
                                   orca_keywords=args.orca_keywords, orca_nprocs=args.orca_nprocs,
-                                  orca_maxcore=args.orca_maxcore)
+                                  orca_maxcore=args.orca_maxcore, orca_gpu=args.orca_gpu)
     if args.plot:
         bs.plot_scans(rep, args.out / "scan_bonds.png", kinds=("bond", "contact"))
         if not args.no_angles:
@@ -240,7 +244,8 @@ def _pimd_beads(args) -> int:
     idx = pb.select_for_labelling(flat[take], sc, args.n_select, sigma_threshold=args.sigma_threshold, seed_X=seed_X,
                                   seed=args.seed, Z=Z)
     sel = pb.write_selection(args.out, flat[take], Z, idx, sc, pad=args.pad, orca=args.orca,
-                             keywords=args.orca_keywords, nprocs=args.orca_nprocs, maxcore=args.orca_maxcore)
+                             keywords=args.orca_keywords, nprocs=args.orca_nprocs, maxcore=args.orca_maxcore,
+                             gpu=args.orca_gpu)
     summary = {"n_configs": int(len(flat)), "n_scored": int(len(take)), **meta, "selection": sel}
     if "excess" in sc:
         summary["frac_beyond_train"] = float((sc["excess"] > 0).mean())

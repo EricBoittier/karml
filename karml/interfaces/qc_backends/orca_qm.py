@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import os
 import re
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -15,8 +13,16 @@ from ase import Atoms
 from ase.io import write as ase_write
 
 from karml.interfaces.qc_backends.npz_output import stack_frame_results
+from karml.interfaces.qc_backends.orca_program import (
+    OrcaNotFound,
+    OrcaRunInfo,
+    orca_gpu_block,
+    orca_runtime_env,
+    parse_orca_run_info,
+    resolve_orca_executable,
+)
 
-_DEFAULT_SIMPLE_LINE = "! {method} {basis} EnGrad"
+_DEFAULT_SIMPLE_LINE = "! {method} {basis} {extra}EnGrad"
 _DEFAULT_PAL = 1
 
 _ENERGY_PATTERNS = (
@@ -59,11 +65,24 @@ def render_orca_input(
     method: str,
     basis: str,
     pal: int,
+    extra_keywords: str = "",
+    gpu: bool = False,
 ) -> str:
-    """Build ORCA input deck from template or default EnGrad layout."""
+    """Build ORCA input deck from template or default EnGrad layout.
+
+    ``extra_keywords`` are added to the default simple-input line (for example ``"RI-JK def2/JK"``).
+    ``gpu=True`` adds ``%method UseGPU true end`` after checking that the level can run on the
+    GPU in ORCA 7 (RI-JK with a JK fitting basis); with a template the check reads the template.
+    """
     xyz_block = _atoms_to_orca_xyz_block(atoms, charge, multiplicity)
     if template:
         text = template
+        if gpu:
+            first = next((ln for ln in text.splitlines() if ln.lstrip().startswith("!")), "")
+            block = orca_gpu_block(first.replace("{method}", method).replace("{basis}", basis), text)
+            if "usegpu" not in text.lower():
+                marker = "{xyz}"
+                text = text.replace(marker, block + "\n" + marker, 1) if marker in text else text + "\n" + block + "\n"
         return (
             text.replace("{charge}", str(charge))
             .replace("{mult}", str(multiplicity))
@@ -74,12 +93,16 @@ def render_orca_input(
             .replace("{xyz}", xyz_block)
         )
 
+    # xyz_block starts with its own "* xyz <charge> <multiplicity>" line; ORCA needs the closing "*".
+    extra = f"{extra_keywords.strip()} " if extra_keywords.strip() else ""
+    simple = _DEFAULT_SIMPLE_LINE.format(method=method, basis=basis, extra=extra)
     return "\n".join(
         [
-            _DEFAULT_SIMPLE_LINE.format(method=method, basis=basis),
+            simple,
             f"%pal nprocs {pal} end",
-            "* xyz {charge} {multiplicity}",
+            *([orca_gpu_block(simple)] if gpu else []),
             xyz_block,
+            "*",
             "",
         ]
     )
@@ -111,13 +134,21 @@ class OrcaQMBackend:
         template: str | None = None,
         template_path: Path | None = None,
         run_orca: Any | None = None,
+        extra_keywords: str = "",
+        gpu: bool = False,
     ) -> None:
         self.method = method
         self.basis = basis
         self.charge = charge
         self.multiplicity = multiplicity
         self.pal = pal
-        self.orca_exe = orca_exe or os.environ.get("ORCA", "orca")
+        self.extra_keywords = extra_keywords
+        self.gpu = gpu
+        # Resolved and checked at the first run, not here: a backend with an injected
+        # ``run_orca`` (tests, remote execution) needs no local ORCA.
+        self.orca_exe = orca_exe
+        self._resolved_exe: Path | None = None
+        self.run_info: list[OrcaRunInfo] = []
         self.template = template
         if template_path is not None:
             self.template = Path(template_path).read_text()
@@ -125,7 +156,8 @@ class OrcaQMBackend:
 
     @property
     def method_label(self) -> str:
-        return f"ORCA/{self.method}/{self.basis}"
+        extra = f"/{'+'.join(self.extra_keywords.split())}" if self.extra_keywords.strip() else ""
+        return f"ORCA/{self.method}/{self.basis}{extra}{'/GPU' if self.gpu else ''}"
 
     @property
     def energy_unit(self) -> str:
@@ -147,22 +179,29 @@ class OrcaQMBackend:
             method=self.method,
             basis=self.basis,
             pal=self.pal,
+            extra_keywords=self.extra_keywords,
+            gpu=self.gpu,
         )
         job_base = workdir / "job"
         inp_path = job_base.with_suffix(".inp")
         inp_path.write_text(inp_text)
         ase_write(str(job_base.with_suffix(".xyz")), atoms)
 
-        cmd = [self.orca_exe, str(inp_path.name)]
+        if self._resolved_exe is None:
+            self._resolved_exe = resolve_orca_executable(self.orca_exe)
+        # Absolute path: ORCA needs it to start its parallel module programs.
+        cmd = [str(self._resolved_exe), str(inp_path.name)]
         proc = subprocess.run(
             cmd,
             cwd=str(workdir),
             capture_output=True,
             text=True,
             check=False,
+            env=orca_runtime_env(self._resolved_exe),
         )
         out_text = proc.stdout + proc.stderr
         (workdir / "job.out").write_text(out_text)
+        self.run_info.append(parse_orca_run_info(out_text))
         if proc.returncode != 0:
             raise RuntimeError(
                 f"ORCA failed (exit {proc.returncode}) in {workdir}:\n{out_text[-2000:]}"
@@ -218,12 +257,17 @@ def build_orca_backend(options: dict[str, Any]) -> OrcaQMBackend:
         multiplicity=int(options.get("multiplicity", 1)),
         pal=int(options.get("pal", _DEFAULT_PAL)),
         orca_exe=options.get("orca_exe"),
+        extra_keywords=str(options.get("extra_keywords") or options.get("orca_keywords") or ""),
+        gpu=bool(options.get("gpu", options.get("orca_gpu", False))),
         template_path=Path(template_path) if template_path else None,
         run_orca=options.get("run_orca"),
     )
 
 
 def orca_available(exe: str | None = None) -> bool:
-    """Return True if the ORCA executable is on PATH or ORCA env."""
-    path = exe or os.environ.get("ORCA", "orca")
-    return shutil.which(path) is not None
+    """True if the ORCA program is found (given path, ``$ORCA`` or ``PATH``) and really is ORCA."""
+    try:
+        resolve_orca_executable(exe)
+    except OrcaNotFound:
+        return False
+    return True
