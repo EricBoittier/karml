@@ -787,7 +787,6 @@ def train_model(
         return None
 
     global_step = _optimizer_step_count(opt_state) or 0
-    best_step = None
 
     if step_mode:
         key, stream_key = jax.random.split(key)
@@ -1115,7 +1114,6 @@ def train_model(
             improved = obj_res[obj_key] < best_loss
             if improved:
                 best_loss = obj_res[obj_key]
-                best_step = global_step
                 epochs_without_improvement = 0
                 if on_best is not None:
                     on_best(

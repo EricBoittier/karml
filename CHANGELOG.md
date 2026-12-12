@@ -10,8 +10,22 @@ and versioning process.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-12
+
 ### Added
 
+- **Step-based PhysNet training with a fixed cosine schedule** (`karml physnet-train`): `max_steps`, `eval_every_steps`, `lr_warmup_steps`,
+  `lr_decay_steps` and `lr_alpha`; schedule `cosine_steps` (linear warm-up, then cosine decay over the total number of steps). Training no longer
+  needs `reduce_on_plateau` (`transform: none`), and `export_best_json` writes portable `<tag>_best.json`, `<tag>_final.json` and
+  `<tag>_history.json`.
+- **Rotation augmentation and rotated validation**: `rot_augment` also rotates quadrupole labels; `valid_rot_augment: K` validates on K fixed
+  rotated copies (default 0, validation unchanged).
+- **RI-MP2 example for acetone and dichloromethane** (`examples/mp2_acodcm/`, with a tutorial in the docs): data preparation, training and
+  evaluation scripts for the final models of the accompanying paper.
+- `--ml-pair-criterion dmin` (opt-in): evaluates only ML dimers whose shortest intermolecular distance is below the model cutoff.
+- `python -m karml.models.physnetjax.physnetjax.utils.convert_degree`: warm start of a lower-degree model from a trained checkpoint.
+- **`karml vpt2`**: harmonic and VPT2 anharmonic frequencies from exact JAX derivatives of a karml potential, with a PySCF reference provider.
+  The VPT2 algebra is derived from pyVPT2 (BSD-3-Clause, see `THIRD_PARTY_NOTICES.md`). See `docs/vpt2.md`.
 - **`karml sample bond-scan`**: hole-finding scans of every symmetry-unique bond, bend, X–H stretch × bend grid and
   dimer contact. Bonds come from covalent radii, and equivalent bonds are merged by a geometric isometry test.
   Rigid scans are the default; relaxed scans are optional. Checkpoints are evaluated in float64. The detector flags
@@ -21,6 +35,16 @@ and versioning process.
   integrator (normal modes, PILE-L; P = 1 gives classical Langevin MD) or reads i-PI bead files. Configurations are
   scored by committee force spread, by bond lengths beyond the training range and by scan barriers, then picked by
   FPS for labelling.
+
+- Distillation and dimer data preparation: atoms per monomer inferred from the reference or frames, support for ethanol (ETOH).
+
+### Documentation
+
+- README reorganised with a longer FAQ (distillation, evaluation, normal-mode sampling, precision choices, installation).
+
+### Not in this release
+
+- The i-PI client (PR #11), the learned-charges work (DCMnet liquid charges) and the Ewald-tail variants.
 
 ## [0.1.0] - 2026-11-22
 
@@ -528,7 +552,8 @@ than listing every prior commit.
   and CI-only (`tests/charmm_mpi/`) testing rather than by the default unit
   suite.
 
-[Unreleased]: https://github.com/EricBoittier/karml/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/EricBoittier/karml/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/EricBoittier/karml/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/EricBoittier/karml/releases/tag/v0.1.0
 [0.1.0a2]: https://github.com/EricBoittier/karml/compare/v0.1.0a1...v0.1.0a2
 [0.1.0a1]: https://github.com/EricBoittier/karml/releases/tag/v0.1.0a1
