@@ -10,6 +10,12 @@ and versioning process.
 
 ## [Unreleased]
 
+### Fixed
+- **`karml build-crystal --write-charmm` failed above about 1,000 molecules** (`positions rows 8192 != CHARMM natom
+  4004`): one `READ SEQUENCE` call keeps only the first ~1,000 residues. The crystal writer, the mixed-composition
+  builders and the TIP3 benchmark now feed the sequence in chunks, as the cluster builder already did. The log line
+  gives residue counts instead of every residue name.
+
 ### Added
 - **ML only on the fast path:** `--no-include-mm --jaxmd-molpair-mm` runs without MM LJ and Coulomb on the molecule-pair
   lists (on device, one compiled call per recording block); the short-range wall is kept. Same energies as

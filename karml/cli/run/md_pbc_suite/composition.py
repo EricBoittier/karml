@@ -370,7 +370,9 @@ def _build_cluster_psf_topology_only(
     _reset_pycharmm_system()
     prepare_charmm_vacuum()
     _read_cgenff_toppar()
-    read.sequence_string(sequence)
+    from karml.interfaces.pycharmmInterface.charmm_sequence import read_sequence_chunked
+
+    read_sequence_chunked(read, sequence)
     from karml.interfaces.pycharmmInterface.heme_library import segment_terminal_patches
 
     gen.new_segment(seg_name="CLST", setup_ic=True, **segment_terminal_patches())
@@ -412,7 +414,9 @@ def _build_cluster_psf_from_composition(
     _reset_pycharmm_system()
     prepare_charmm_vacuum()
     _read_cgenff_toppar()
-    read.sequence_string(sequence)
+    from karml.interfaces.pycharmmInterface.charmm_sequence import read_sequence_chunked
+
+    read_sequence_chunked(read, sequence)
     from karml.interfaces.pycharmmInterface.heme_library import segment_terminal_patches
 
     gen.new_segment(seg_name="CLST", setup_ic=True, **segment_terminal_patches())
