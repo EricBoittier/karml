@@ -10,6 +10,34 @@ and versioning process.
 
 ## [Unreleased]
 
+### Changed
+
+- **Fast hybrid MD is the default.** `karml md-system --backend jaxmd` uses the molecule-pair MM path
+  (`--jaxmd-molpair-mm`: on-device Verlet lists, no host rebuilds, one jitted call per recording block) for
+  periodic NVT and NVE runs without being asked. A run that is not eligible (box too small for the lists,
+  a non-fixed charge mode, PME electrostatics) prints the reason and keeps the atom-pair lists.
+  `--no-jaxmd-molpair-mm` selects the atom-pair path; `--jaxmd-molpair-mm` makes an ineligible run an error and
+  is still needed for NpT. The two paths give the same energies and forces (500 NH3, 25.8 A box: total energy
+  equal to 0.5 meV, force statistics identical); on an RTX 4060 Ti that box runs at 1.26 ns/day instead of 0.81.
+  `--ml-dimer-cap-auto` stays off by default: its cap is static, and a start whose density rises stops with
+  `SparseDimerCapOverflow` (seen at 0.7 ps from a crystal start with margin 1.15).
+- **`vesin>=0.7.0` is a core dependency** (it was only in the `nl-validation`, `md-cpu` and `nl-gpu` extras).
+  Without it the MM pair list was built by a pure-Python cell list, about 11 s per rebuild for 2,000 atoms, with
+  nothing in the log: a hybrid run at 0.04 ns/day with an idle GPU, 0.45 ns/day once vesin was installed.
+
+### Fixed
+
+- **MM pair lists with vesin 0.7.** vesin 0.7 returns half-list rows with `i > j`; the CPU builders
+  (`vesin_mic_pair_arrays`, `filter_vesin_half_list_vectorized`) selected `i < j` and so dropped those pairs
+  (a third of the list for unwrapped positions). Rows are now put in canonical order. The GPU rebuild
+  (`nl_gpu`) already did this. Results with vesin 0.6 are unchanged.
+- **One-core pinning of JAX-MD runs.** MPI start-up in an MPI-linked `libcharmm` left the whole process bound
+  to CPU 0, so the host side of the MD loop ran on one core. The CPU set the process was launched with is
+  restored before the loop (`karml.utils.cpu_affinity`; `KARML_KEEP_CPU_AFFINITY=1` keeps the pinning).
+- `docs/package-architecture.md` regenerated (it was stale on `main`, failing CI and the docs check).
+- The pure-Python cell-list fallback now warns at every system size (once per process, with the fix). It was
+  silent below 8,000 atoms and an error above.
+
 ## [0.3.0a1] - 2026-12-12
 
 ### Added

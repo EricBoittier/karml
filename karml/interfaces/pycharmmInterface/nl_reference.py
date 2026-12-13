@@ -437,7 +437,10 @@ def vesin_mic_pair_arrays(
     i = np.asarray(computed[0], dtype=np.int64)
     j = np.asarray(computed[1], dtype=np.int64)
     dist = np.asarray(computed[-1], dtype=np.float64)
-    ok = (dist < cutoff) & (i < j)
+    # Canonical (low, high) order: vesin >= 0.7 returns half-list rows with i > j, and selecting ``i < j``
+    # dropped those pairs (about a third of the list for unwrapped positions).
+    i, j = np.minimum(i, j), np.maximum(i, j)
+    ok = (dist < cutoff) & (i != j)
     i, j = i[ok], j[ok]
     keep = mm_pair_filter_mask(
         i,
@@ -533,7 +536,10 @@ def filter_vesin_half_list_vectorized(
     j_arr = xp.asarray(j, dtype=xp.int32)
     dist_arr = xp.asarray(dist, dtype=xp.float64)
     mid = xp.asarray(monomer_id, dtype=xp.int32)
-    keep = (dist_arr < float(cutoff)) & (mid[i_arr] != mid[j_arr]) & (i_arr < j_arr)
+    # A half list holds each pair once, but not always as (low, high): vesin >= 0.7 returns rows with i > j
+    # (0.6 never did). Selecting ``i < j`` dropped those pairs, so put every row in canonical order instead.
+    i_arr, j_arr = xp.minimum(i_arr, j_arr), xp.maximum(i_arr, j_arr)
+    keep = (dist_arr < float(cutoff)) & (mid[i_arr] != mid[j_arr]) & (i_arr != j_arr)
 
     if mm_r_min is not None and monomer_offsets is not None:
         R = xp.asarray(positions, dtype=xp.float64)

@@ -615,12 +615,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--jaxmd-molpair-mm",
         dest="molpair_mm",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=None,
         help=(
-            "Fast NVT/NVE path: MM tail as molecule-pair blocks (fused LJ+Coulomb+wall, "
+            "Fast path: MM tail as molecule-pair blocks (fused LJ+Coulomb+wall, "
             "same switched physics), MM pair list and sparse-ML dimer candidates as "
             "on-device Verlet lists rebuilt only when a centroid moved > skin/2, one "
-            "jitted call per recording block."
+            "jitted call per recording block. Default (flag absent): used for periodic NVT/NVE "
+            "whenever the run is eligible, with the reason printed when it is not. "
+            "--jaxmd-molpair-mm requires it (an ineligible run is an error; also NpT); "
+            "--no-jaxmd-molpair-mm keeps the atom-pair MM lists rebuilt on the host."
         ),
     )
     p.add_argument("--jaxmd-molpair-skin", dest="molpair_skin", type=float, default=1.0,
@@ -2255,7 +2259,8 @@ def main(argv: list[str] | None = None) -> int:
         psf_angle_restraints_no_urey=bool(
             getattr(args, "psf_angle_restraints_no_urey", False)
         ),
-        molpair_mm=bool(getattr(args, "molpair_mm", False)),
+        # None = not given: the runner uses the fast path when the run is eligible (NVT/NVE).
+        molpair_mm=getattr(args, "molpair_mm", None),
         molpair_skin=float(getattr(args, "molpair_skin", 1.0)),
         molpair_cap_margin=float(getattr(args, "molpair_cap_margin", 1.15)),
         jaxmd_block_steps=int(getattr(args, "jaxmd_block_steps", 0) or 0),
@@ -2321,6 +2326,9 @@ def main(argv: list[str] | None = None) -> int:
         jax.profiler.start_trace(str(profiler_dir))
         _jax_trace_started = True
     try:
+        from karml.utils.cpu_affinity import restore_launch_affinity
+
+        restore_launch_affinity()   # MPI start-up in libcharmm can leave the process on one core
         steps_completed, frames, boxes = run_sim(key, total_steps=nsteps)
     finally:
         if _jax_trace_started:

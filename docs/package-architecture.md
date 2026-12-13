@@ -20,9 +20,9 @@ flowchart TB
 
   subgraph karml_pkg["karml package"]
     CLI["cli\n128 modules"]
-    IFACE["interfaces\n243 modules"]
+    IFACE["interfaces\n245 modules"]
     MODELS["models\n154 modules"]
-    UTILS["utils\n51 modules"]
+    UTILS["utils\n52 modules"]
     DATA["data\n19 modules"]
     GEN["generate\n19 modules"]
     GUI["gui\n0 modules"]

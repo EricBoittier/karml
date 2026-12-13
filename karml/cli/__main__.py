@@ -87,6 +87,9 @@ def cli() -> None:
         import faulthandler
 
         faulthandler.dump_traceback_later(float(_dump_every), repeat=True, file=sys.stderr)
+    # Remember the CPU set the process was launched with, before anything (MPI_Init in libcharmm) narrows it.
+    from karml.utils import cpu_affinity as _cpu_affinity  # noqa: F401
+
     try:
         code = main()
     except SystemExit as exc:

@@ -77,8 +77,11 @@ karml md-system --backend jaxmd --setup pbc_npt --ml-potential-mode physnet --ch
   --extra-args --jaxmd-molpair-mm --ml-dimer-cap-auto 1.15
 ```
 
-`--jaxmd-molpair-mm --ml-dimer-cap-auto 1.15` select the fast hybrid path (molecule-pair Verlet lists, device-side dimer
-candidate lists). Per-record timing: `KARML_JAXMD_TIMING_LOG=$OUT/rec_timing.json`. Start from an equilibrated frame;
+`--jaxmd-molpair-mm` selects the fast hybrid path (molecule-pair Verlet lists, device-side dimer candidate lists). It is
+the default for periodic NVT and NVE runs (`--no-jaxmd-molpair-mm` turns it off) and has to be given for NpT, as here.
+`--ml-dimer-cap-auto 1.15` sizes the sparse ML dimer cap from the start frame, which saves padded PhysNet work; the cap is
+static, so a run whose density rises (a crystal start that relaxes, an unequilibrated box) stops with
+`SparseDimerCapOverflow`. Leave it out, or raise the margin, for such starts. Per-record timing: `KARML_JAXMD_TIMING_LOG=$OUT/rec_timing.json`. Start from an equilibrated frame;
 the first ~100 ps relax the density. Start frames with very large forces can abort with "Molecule extent ... exceeds ...":
 use `--jaxmd-minimize-steps 100-200` or a relaxed start.
 

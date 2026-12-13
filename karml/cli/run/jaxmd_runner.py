@@ -1503,7 +1503,25 @@ def _ewald_opts(box):
     return opts
 
 
+#: Environment switches that only exist on the molecule-pair fast path: with one of them set, an ineligible run is
+#: an error even when the fast path was chosen by default.
+_MOLPAIR_ONLY_ENV = ("KARML_CONTACT_SWITCH", "KARML_SWITCH_BY_SIZE", "KARML_ALCH", "KARML_GLOBAL_LAMBDA", "KARML_MM_EWALD",
+                     "KARML_ML_SOLUTE")
+
+
+def _molpair_fast_is_default(args) -> bool:
+    """True when the fast path was not asked for or refused: ``molpair_mm`` is None (``md-system`` default).
+
+    Callers that build their own ``args`` without the attribute keep the atom-pair path."""
+    return getattr(args, "molpair_mm", False) is None
+
+
 def _molpair_fast_requested(args) -> bool:
+    """Molecule-pair MM fast path: on with ``--jaxmd-molpair-mm``, off with ``--no-jaxmd-molpair-mm``; by default
+    on for NVT/NVE unless the run turned out to be ineligible (``args._molpair_default_declined``)."""
+    if _molpair_fast_is_default(args):
+        return (str(getattr(args, "ensemble", "nvt")).lower() in ("nvt", "nve")
+                and not getattr(args, "_molpair_default_declined", False))
     return bool(getattr(args, "molpair_mm", False))
 
 
@@ -1903,10 +1921,23 @@ def set_up_nhc_sim_routine(
     if update_fn is not None and use_pbc and _molpair_fast_requested(args):
         if args.ensemble not in ("nvt", "nve", "npt"):
             raise ValueError("--jaxmd-molpair-mm supports NVT/NVE/NpT (orthorhombic cell) only")
-        _fast_cell[0] = _MolPairFast(
-            args, spherical_cutoff_calculator, update_fn, monomer_offsets,
-            atoms.get_atomic_numbers(), R, box_init,
-        )
+        try:
+            _fast_cell[0] = _MolPairFast(
+                args, spherical_cutoff_calculator, update_fn, monomer_offsets,
+                atoms.get_atomic_numbers(), R, box_init,
+            )
+        except (RuntimeError, ValueError) as _fast_exc:
+            _fast_only = [k for k in _MOLPAIR_ONLY_ENV if os.environ.get(k, "").strip()]
+            if (os.environ.get("KARML_MM_EXTENT_CHECK") or "").strip().lower() == "molpair":
+                _fast_only.append("KARML_MM_EXTENT_CHECK=molpair")
+            if not _molpair_fast_is_default(args) or _fast_only or getattr(args, "_alch_calc_ref", None) is not None:
+                raise
+            # Chosen by default and not eligible: keep the atom-pair MM lists (same physics, host rebuilds).
+            args._molpair_default_declined = True
+            _fast_cell[0] = None
+            print(f"[molpair] fast path not used ({_fast_exc}); MM tail on atom-pair lists rebuilt on the host. "
+                  "Pass --no-jaxmd-molpair-mm to silence this, --jaxmd-molpair-mm to make it an error.", flush=True)
+    if _fast_cell[0] is not None:
         if getattr(args, "_alch_calc_ref", None) is not None:
             if args._alch_calc_ref[2] is not None:
                 args._alch_calc_ref[2](R, CUTOFF_PARAMS)   # builds the reference calculator's MM pair spec

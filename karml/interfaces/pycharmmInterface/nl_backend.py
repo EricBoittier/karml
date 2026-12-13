@@ -85,6 +85,26 @@ def pick_static_rebuild_backend(
     return name
 
 
+_PY_CELL_LIST_WARNED = [False]
+
+
+def _warn_python_cell_list_fallback(n_atoms: int) -> None:
+    """Say once that the MM pair list is built by the pure-Python cell list because vesin is missing.
+
+    The fallback is correct but slow at every size: about 11 s per rebuild for 2,000 atoms, which made a hybrid
+    run 25x slower with an idle GPU and nothing in the log to explain it.
+    """
+    if _PY_CELL_LIST_WARNED[0]:
+        return
+    _PY_CELL_LIST_WARNED[0] = True
+    import warnings
+
+    msg = (f"vesin is not installed: the MM pair list for {int(n_atoms)} atoms is built by a pure-Python cell list "
+           "(seconds per rebuild, MD far slower than it should be). Fix: pip install 'vesin>=0.7.0'.")
+    warnings.warn(msg, RuntimeWarning, stacklevel=3)
+    print(f"[nbr] WARNING: {msg}", flush=True)
+
+
 class NeighborListBackend(Protocol):
     def build_pairs(
         self,
@@ -338,6 +358,9 @@ def build_mm_pairs_with_backend(
         # hang (seen here and on sciCORE). Fail with the fix instead.
         raise RuntimeError(f"vesin is not installed and the pure-Python cell list is far too slow for {n_at} atoms: "
                            "pip install vesin (or set KARML_ALLOW_PY_CELL_LIST=1 to wait anyway)")
+
+    if not have_vesin() and backend_name != "cell_list":
+        _warn_python_cell_list_fallback(n_at)
 
     last_err: Exception | None = None
     for name in order:
