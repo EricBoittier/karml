@@ -100,7 +100,7 @@ def _warn_python_cell_list_fallback(n_atoms: int) -> None:
     import warnings
 
     msg = (f"vesin is not installed: the MM pair list for {int(n_atoms)} atoms is built by a pure-Python cell list "
-           "(seconds per rebuild, MD far slower than it should be). Fix: pip install 'vesin>=0.7.0'.")
+           "(seconds per rebuild, MD far slower than it should be). Fix: pip install 'vesin>=0.6.1'.")
     warnings.warn(msg, RuntimeWarning, stacklevel=3)
     print(f"[nbr] WARNING: {msg}", flush=True)
 

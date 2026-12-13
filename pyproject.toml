@@ -36,7 +36,9 @@ dependencies = [
     "jax-md>=0.2.29",
     # MM pair lists. Without vesin the builder falls back to a pure-Python cell list (seconds per rebuild
     # for a 2,000-atom box), so it is a runtime dependency, not an extra.
-    "vesin>=0.7.0",
+    # The floor stays at 0.6: metatomic-ase (extra ``metatomic``) requires vesin<0.7. karml handles the pair order
+    # of both 0.6 and 0.7, and an install without that extra resolves to the newest vesin.
+    "vesin>=0.6.1",
     "flax>=0.12.1",
     "optax",
     "jaxtyping",
@@ -84,7 +86,7 @@ plotting = [
 
 # Neighbor-list validation (Vesin is a core dependency; extra kept for existing install commands)
 nl-validation = [
-    "vesin>=0.7.0",
+    "vesin>=0.6.1",
 ]
 
 # Shell tab completion for ``karml`` (bash/zsh/fish)
@@ -132,7 +134,7 @@ jax-pme-solver = [
 # CPU MD smoke testing: neighbor-list parity (Vesin), trajectory I/O, no CUDA.
 # Uses bundled examples/ckpts_json/DESdimers_params.json (ACO dimer, natoms=20).
 md-cpu = [
-    "vesin>=0.7.0",
+    "vesin>=0.6.1",
     "mdanalysis",
     "mda-xdrlib",
 ]
@@ -146,7 +148,7 @@ mbar = [
 # when importable and JAX runs on a GPU; KARML_MM_NL_DEVICE=cpu forces the CPU path.
 # CUDA 13 wheel (matches jax[cuda13]); same <14 cap as the gpu extra below.
 nl-gpu = [
-    "vesin>=0.7.0",
+    "vesin>=0.6.1",
     "cupy-cuda13x>=13.0.0,<14",
 ]
 
@@ -236,7 +238,7 @@ viz = [
 # Molecular dynamics and analysis
 md = [
     # 0.6.1+ required for Blackwell (sm_120) GPU NeighborList NVRTC builds.
-    "vesin>=0.7.0",
+    "vesin>=0.6.1",
     "mdanalysis",
     "mda-xdrlib",
     "mmtf-python",

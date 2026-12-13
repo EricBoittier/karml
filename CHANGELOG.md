@@ -21,7 +21,9 @@ and versioning process.
   equal to 0.5 meV, force statistics identical); on an RTX 4060 Ti that box runs at 1.26 ns/day instead of 0.81.
   `--ml-dimer-cap-auto` stays off by default: its cap is static, and a start whose density rises stops with
   `SparseDimerCapOverflow` (seen at 0.7 ps from a crystal start with margin 1.15).
-- **`vesin>=0.7.0` is a core dependency** (it was only in the `nl-validation`, `md-cpu` and `nl-gpu` extras).
+- **`vesin` is a core dependency** (`vesin>=0.6.1`; it was only in the `nl-validation`, `md-cpu` and `nl-gpu`
+  extras). The newest vesin (0.7) is used unless the `metatomic` extra is installed: `metatomic-ase` requires
+  `vesin<0.7`, so a higher floor would make that extra uninstallable.
   Without it the MM pair list was built by a pure-Python cell list, about 11 s per rebuild for 2,000 atoms, with
   nothing in the log: a hybrid run at 0.04 ns/day with an idle GPU, 0.45 ns/day once vesin was installed.
 

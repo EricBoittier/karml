@@ -66,7 +66,7 @@ def test_python_cell_list_fallback_warns_once(monkeypatch, capsys):
     )
     with pytest.warns(RuntimeWarning, match="vesin is not installed"):
         nl_backend.build_mm_pairs_with_backend("auto", **kw)
-    assert "pip install 'vesin>=0.7.0'" in capsys.readouterr().out
+    assert "pip install 'vesin>=0.6.1'" in capsys.readouterr().out
     nl_backend.build_mm_pairs_with_backend("auto", **kw)   # second build: silent
     assert "vesin" not in capsys.readouterr().out
 
