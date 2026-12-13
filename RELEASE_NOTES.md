@@ -1,34 +1,19 @@
-# karml 0.3.0a2
+# karml 0.3.0a3
 
-A pre-release that makes hybrid ML/MM molecular dynamics fast without extra flags. See `CHANGELOG.md` for the full history.
+A pre-release with one fix on top of 0.3.0a2. See `CHANGELOG.md` for the full history.
 
-## Highlights
-- **Fast path by default.** `karml md-system --backend jaxmd` uses the molecule-pair MM path for periodic NVT and NVE runs without
-  `--jaxmd-molpair-mm`. A run that is not eligible prints the reason and keeps the atom-pair lists. `--no-jaxmd-molpair-mm` opts out;
-  `--jaxmd-molpair-mm` makes an ineligible run an error and is still needed for NpT.
-- **ML dimers in chunks of 256 rows by default** (`KARML_ML_DENSE_CHUNK=0` restores the single call).
-- **`vesin` is a core dependency** (`vesin>=0.6.1`). Without it the MM pair list was built by a pure-Python loop, with nothing in the log.
-  That fallback now warns at every system size.
-- **vesin 0.7 is supported.** It returns half-list rows with `i > j`; the CPU pair-list builders dropped those pairs. With vesin 0.7 and an
-  earlier karml, MM pair lists built on the CPU are incomplete: upgrade, or stay on vesin 0.6.
-- JAX-MD runs are no longer left on one CPU core by MPI start-up in `libcharmm`.
+## Fixed
+- **metatomic models (PET-MAD and others) no longer run on the CPU without saying so.** With neither `device=` nor
+  `KARML_METATOMIC_DEVICE` given, the loader used the CPU even when a GPU was free. It now uses CUDA when torch reports it as
+  usable, otherwise the CPU, and prints the choice once (`[metatomic] device: ...`).
 
-Speed of one test system (500 NH3, 2,000 atoms, 128-feature 3-iteration PhysNet, RTX 4060 Ti, NVT, 0.5 fs):
+## What changes for existing runs
+- Commands that relied on the CPU default now use the GPU when one is present: `pet-box-dataset`, `pet-physnet-distill`,
+  `pet-interaction-pes`, dimer and internal-coordinate scans, and the metatomic MLpot in CHARMM (not run on the GPU for this release).
+- A model that fitted in host memory can stop with CUDA out of memory (PET-MAD M with conservative forces: 8.6 GiB for 1,024
+  atoms, more than 16 GiB for 2,000). `KARML_METATOMIC_DEVICE=cpu` restores the old behaviour.
 
-| Setup | ns/day |
-|---|---|
-| 0.3.0a1 without vesin | 0.04 |
-| 0.3.0a1 with vesin (atom-pair lists) | 0.81 |
-| 0.3.0a2, molecule-pair path | 1.5 |
-| 0.3.0a2, molecule-pair path and chunked dimers (the default) | 3.7 |
-
-## Why this is a pre-release
-- The speed numbers are from one system, one model and one card. The chunk size of 256 was not timed on other GPUs or models.
-- The default covers NVT and NVE. NpT keeps the atom-pair path unless `--jaxmd-molpair-mm` is given.
-- `--ml-dimer-cap-auto` is not a default: its cap is static, and a start whose density rises stops with `SparseDimerCapOverflow`.
-- `vesin` 0.7 is used only where the `metatomic` extra is not installed (`metatomic-ase` requires `vesin<0.7`).
-
-Everything else is as in 0.3.0a1.
+Everything else is as in 0.3.0a2: fast hybrid MD by default, `vesin` as a core dependency, vesin 0.7 supported.
 
 ## Licences
 karml's own code is MIT (`LICENSE`), except `karml/vpt2/algebra.py`, which is derived from pyVPT2 (BSD-3-Clause; licence text shipped with the

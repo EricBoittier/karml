@@ -10,6 +10,8 @@ and versioning process.
 
 ## [Unreleased]
 
+## [0.3.0a3] - 2026-12-13
+
 ### Fixed
 - **metatomic models (PET-MAD and others) no longer run on the CPU without saying so.** With neither `device=` nor
   `KARML_METATOMIC_DEVICE` given, the loader used the CPU even when a GPU was free (PET-MAD M, 1,024 atoms: 12 s per
@@ -611,7 +613,8 @@ than listing every prior commit.
   and CI-only (`tests/charmm_mpi/`) testing rather than by the default unit
   suite.
 
-[Unreleased]: https://github.com/EricBoittier/karml/compare/v0.3.0a2...HEAD
+[Unreleased]: https://github.com/EricBoittier/karml/compare/v0.3.0a3...HEAD
+[0.3.0a3]: https://github.com/EricBoittier/karml/compare/v0.3.0a2...v0.3.0a3
 [0.3.0a2]: https://github.com/EricBoittier/karml/compare/v0.3.0a1...v0.3.0a2
 [0.3.0a1]: https://github.com/EricBoittier/karml/compare/v0.2.0...v0.3.0a1
 [0.2.0]: https://github.com/EricBoittier/karml/compare/v0.1.0...v0.2.0

@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use karml, please cite it as below (and the associated paper once published)."
 title: "karml"
 type: software
-version: 0.3.0a2
+version: 0.3.0a3
 # date-released is refreshed to the release day by the release script right before the tag is created.
 date-released: 2026-12-13
 abstract: >-
