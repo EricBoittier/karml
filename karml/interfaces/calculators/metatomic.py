@@ -45,7 +45,38 @@ def metatomic_device_name(*, device: str | None = None) -> str:
     if device is not None and str(device).strip():
         return str(device).strip()
     raw = os.environ.get(METATOMIC_DEVICE_ENV, "").strip()
-    return raw or DEFAULT_METATOMIC_DEVICE
+    if raw:
+        return raw
+    return _auto_metatomic_device()
+
+
+_AUTO_DEVICE_REPORTED: list[str] = []
+
+
+def _auto_metatomic_device() -> str:
+    """Device when neither ``device=`` nor ``KARML_METATOMIC_DEVICE`` is given: CUDA if torch can use it.
+
+    The choice is printed once per process. Before 0.3.0a3 the default was the CPU with no message,
+    also on a machine with a free GPU (PET-MAD M, 1,024 atoms: 7 s per call instead of 0.6 s).
+    """
+    name, why = DEFAULT_METATOMIC_DEVICE, "torch is not installed"
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            name, why = "cuda", "torch reports a usable CUDA device"
+        else:
+            why = "torch reports no usable CUDA device"
+    except Exception as exc:  # torch missing or broken: the calculator import will say so
+        why = f"torch could not be queried ({type(exc).__name__})"
+    if name not in _AUTO_DEVICE_REPORTED:
+        _AUTO_DEVICE_REPORTED.append(name)
+        print(
+            f"[metatomic] device: {name} ({why}); set {METATOMIC_DEVICE_ENV}=cpu|cuda|cuda:N "
+            "or pass device= to choose",
+            flush=True,
+        )
+    return name
 
 
 def is_metatomic_checkpoint(path: Path | str | None) -> bool:

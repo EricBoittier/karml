@@ -11,7 +11,9 @@ Install (optional extra; CI does not require torch):
 uv sync --extra metatomic
 ```
 
-Device: `KARML_METATOMIC_DEVICE` (default `cpu`). Do not set CUDA at import time.
+Device: `KARML_METATOMIC_DEVICE` (`cpu`, `cuda`, `cuda:N`) or the `device=` argument. Without either, CUDA is used when
+torch reports it as usable, otherwise the CPU; the choice is printed once (`[metatomic] device: ...`). Do not set CUDA at
+import time.
 
 Units: ASE/metatomic energy is **eV**, forces **eV/Å**. CHARMM USER energy and
 `dx/dy/dz` are **kcal/mol** and **kcal/mol/Å** (`EV_TO_KCAL_MOL`).

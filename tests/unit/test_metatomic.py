@@ -51,11 +51,43 @@ def test_resolve_metatomic_model_path_missing_dir(tmp_path: Path) -> None:
 
 
 def test_metatomic_device_name_env_and_override(monkeypatch) -> None:
+    import sys
+    import types
+
+    from karml.interfaces.calculators import metatomic as mt
+
+    def fake_torch(available: bool):
+        return types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: available))
+
     monkeypatch.delenv(METATOMIC_DEVICE_ENV, raising=False)
-    assert metatomic_device_name() == DEFAULT_METATOMIC_DEVICE
-    monkeypatch.setenv(METATOMIC_DEVICE_ENV, "cuda")
+    monkeypatch.setattr(mt, "_AUTO_DEVICE_REPORTED", [])
+    monkeypatch.setitem(sys.modules, "torch", fake_torch(False))
+    assert metatomic_device_name() == DEFAULT_METATOMIC_DEVICE == "cpu"
+    monkeypatch.setitem(sys.modules, "torch", fake_torch(True))
     assert metatomic_device_name() == "cuda"
+    monkeypatch.setenv(METATOMIC_DEVICE_ENV, "cuda:1")
+    assert metatomic_device_name() == "cuda:1"
     assert metatomic_device_name(device="cpu") == "cpu"
+
+
+def test_metatomic_auto_device_is_reported_once(monkeypatch, capsys) -> None:
+    import sys
+    import types
+
+    from karml.interfaces.calculators import metatomic as mt
+
+    monkeypatch.delenv(METATOMIC_DEVICE_ENV, raising=False)
+    monkeypatch.setattr(mt, "_AUTO_DEVICE_REPORTED", [])
+    monkeypatch.setitem(
+        sys.modules, "torch", types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: True))
+    )
+    assert metatomic_device_name() == "cuda"
+    assert metatomic_device_name() == "cuda"
+    out = capsys.readouterr().out
+    assert out.count("[metatomic] device: cuda") == 1 and METATOMIC_DEVICE_ENV in out
+    # an explicit choice is not announced
+    assert metatomic_device_name(device="cpu") == "cpu"
+    assert capsys.readouterr().out == ""
 
 
 def test_have_metatomic_does_not_raise() -> None:

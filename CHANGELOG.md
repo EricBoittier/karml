@@ -10,6 +10,13 @@ and versioning process.
 
 ## [Unreleased]
 
+### Fixed
+- **metatomic models (PET-MAD and others) no longer run on the CPU without saying so.** With neither `device=` nor
+  `KARML_METATOMIC_DEVICE` given, the loader used the CPU even when a GPU was free (PET-MAD M, 1,024 atoms: 7 s per
+  call instead of 0.6 s). It now uses CUDA when torch reports it as usable, otherwise the CPU, and prints the choice
+  once. `KARML_METATOMIC_DEVICE=cpu` restores the old behaviour; a model sharing the card with a JAX run may need it,
+  or `XLA_PYTHON_CLIENT_PREALLOCATE=false`.
+
 ## [0.3.0a2] - 2026-12-13
 
 ### Changed
