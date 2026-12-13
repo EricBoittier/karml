@@ -91,3 +91,22 @@ def test_launch_affinity_is_restored(monkeypatch, capsys):
         assert cpu_affinity.restore_launch_affinity() is False   # nothing left to undo
     finally:
         os.sched_setaffinity(0, launch)
+
+
+def test_ml_only_fast_path_needs_the_explicit_flag(capsys):
+    """--no-include-mm alone keeps the ML-only atom-pair path; with --jaxmd-molpair-mm the MM builder stays on and the
+    fast path skips LJ and Coulomb."""
+    import argparse
+
+    from karml.cli.run.jaxmd_runner import resolve_molpair_ml_only
+
+    a = argparse.Namespace(include_mm=False, molpair_mm=None)
+    assert resolve_molpair_ml_only(a) is False and a.include_mm is False
+    assert "--jaxmd-molpair-mm" in capsys.readouterr().out
+    a = argparse.Namespace(include_mm=False, molpair_mm=True)
+    assert resolve_molpair_ml_only(a) is True and a.include_mm is True and a.molpair_ml_only is True
+    a = argparse.Namespace(include_mm=False, molpair_mm=False)
+    assert resolve_molpair_ml_only(a) is False and a.include_mm is False
+    a = argparse.Namespace(include_mm=True, molpair_mm=True)
+    assert resolve_molpair_ml_only(a) is False and a.include_mm is True
+    assert capsys.readouterr().out == ""

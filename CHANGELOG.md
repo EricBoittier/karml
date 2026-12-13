@@ -10,6 +10,13 @@ and versioning process.
 
 ## [Unreleased]
 
+### Added
+- **ML only on the fast path:** `--no-include-mm --jaxmd-molpair-mm` runs without MM LJ and Coulomb on the molecule-pair
+  lists (on device, one compiled call per recording block); the short-range wall is kept. Same energies as
+  `--no-include-mm` alone, which stays on host-rebuilt lists and now prints this hint. 256 NH3, RTX 4060 Ti: 6.17 ms per
+  step against 6.67 on the host-list path and 6.5 for the hybrid. Not with `KARML_MM_EWALD`, `KARML_GLOBAL_LAMBDA`,
+  `KARML_ML_SOLUTE` or `KARML_ALCH`.
+
 ## [0.3.0a3] - 2026-12-13
 
 ### Fixed

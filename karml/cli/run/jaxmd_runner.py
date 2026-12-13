@@ -1516,6 +1516,24 @@ def _molpair_fast_is_default(args) -> bool:
     return getattr(args, "molpair_mm", False) is None
 
 
+def resolve_molpair_ml_only(args) -> bool:
+    """``--no-include-mm --jaxmd-molpair-mm``: ML only on the fast path. Sets ``args.molpair_ml_only``.
+
+    The molecule-pair lists come from the MM builder, so the builder runs as usual (``include_mm`` is switched back
+    on) and the fast path skips LJ and Coulomb (``MolPairMM.mm_off``). Only with an explicit ``--jaxmd-molpair-mm``:
+    the atom-pair path cannot drop the MM term after it was built, so there is no fallback to it.
+    """
+    args.molpair_ml_only = False
+    if not bool(getattr(args, "include_mm", True)):
+        if getattr(args, "molpair_mm", None) is True:
+            args.include_mm = True
+            args.molpair_ml_only = True
+        elif getattr(args, "molpair_mm", None) is None:
+            print("[molpair] --no-include-mm: ML only on host-rebuilt lists. Add --jaxmd-molpair-mm for the on-device "
+                  "fast path (periodic runs).", flush=True)
+    return args.molpair_ml_only
+
+
 def _molpair_fast_requested(args) -> bool:
     """Molecule-pair MM fast path: on with ``--jaxmd-molpair-mm``, off with ``--no-jaxmd-molpair-mm``; by default
     on for NVT/NVE unless the run turned out to be ineligible (``args._molpair_default_declined``)."""
@@ -1571,6 +1589,13 @@ class _MolPairFast:
         )
         # Global ML/MM <-> MM switch: E = lam E_MLMM + (1 - lam) E_MM, with E_MM = ML monomers + plain MM for every
         # intermolecular pair (no ML dimers, no handoff). lam = 1 is the plain hybrid; lam = 0 skips the ML dimers.
+        if getattr(args, "molpair_ml_only", False):
+            if _ewald is not None or any(os.environ.get(k, "").strip() for k in ("KARML_GLOBAL_LAMBDA", "KARML_ML_SOLUTE", "KARML_ALCH")):
+                raise ValueError("--no-include-mm on the fast path cannot be combined with KARML_MM_EWALD, "
+                                 "KARML_GLOBAL_LAMBDA, KARML_ML_SOLUTE or KARML_ALCH (they all need the MM term)")
+            self.mp.mm_off = True
+            print("[molpair] ML only: MM LJ and Coulomb are not evaluated; molecule-pair lists and the short-range "
+                  "wall are kept", flush=True)
         self.glam = float(os.environ.get("KARML_GLOBAL_LAMBDA", "1") or 1.0)
         if not 0.0 <= self.glam <= 1.0:
             raise ValueError(f"KARML_GLOBAL_LAMBDA must be in [0, 1], got {self.glam}")
@@ -1918,6 +1943,9 @@ def set_up_nhc_sim_routine(
     if os.environ.get("KARML_SWITCH_BY_SIZE", "").strip() and not (update_fn is not None and use_pbc and _molpair_fast_requested(args)):
         raise ValueError("KARML_SWITCH_BY_SIZE (per-pair-type switching) needs the molecule-pair MM fast path "
                          "(--jaxmd-molpair-mm, periodic): the atom-pair MM tail uses one global handoff")
+    if getattr(args, "molpair_ml_only", False) and not (update_fn is not None and use_pbc and _molpair_fast_requested(args)):
+        raise ValueError("--no-include-mm with --jaxmd-molpair-mm (ML-only on the fast path) needs a periodic run with "
+                         "dynamic neighbour lists; drop --jaxmd-molpair-mm for the ML-only atom-pair path")
     if update_fn is not None and use_pbc and _molpair_fast_requested(args):
         if args.ensemble not in ("nvt", "nve", "npt"):
             raise ValueError("--jaxmd-molpair-mm supports NVT/NVE/NpT (orthorhombic cell) only")

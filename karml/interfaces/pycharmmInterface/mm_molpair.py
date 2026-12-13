@@ -256,6 +256,9 @@ class MolPairMM:
             None if self.ml_active_radius is None else self.ml_active_radius + self.skin + 1e-3
         )
         self.include_wall = bool(include_wall)
+        # ML-only runs on the fast path (--no-include-mm --jaxmd-molpair-mm): the lists and the short-range wall stay,
+        # LJ and Coulomb (and Ewald) are not evaluated.
+        self.mm_off = False
         from karml.models.short_range_wall import DEFAULT_WALL_K_EV_A2, DEFAULT_WALL_R_ON_A
 
         self.wall_r_on = float(DEFAULT_WALL_R_ON_A if wall_r_on is None else wall_r_on)
@@ -498,6 +501,8 @@ class MolPairMM:
                 ew = jnp.where(inside, self.wall_k * dw**3 / rw, 0.0)
                 # the wall belongs to the pair interaction: it scales with lambda like ML and MM (alchemy)
                 e_wall = e_wall + jnp.sum(jnp.where(valid[:, None, None], ew * lam[:, None, None], 0.0))
+            if self.mm_off:
+                continue
             rs = jax.nn.softplus(20.0 * (r - 0.6)) / 20.0 + 0.6
             qq = q[ia][:, :, None] * q[ib][:, None, :]
             rm = self._rm[ia][:, :, None] + self._rm[ib][:, None, :]
@@ -559,7 +564,7 @@ class MolPairMM:
                     ker = jax.scipy.special.erfc(self.p3m.beta * rr) - (1.0 - h)[:, None, None]
                 blk = COULOMB_K * jnp.sum(qq * ker / rr, axis=(1, 2))
                 e_el = e_el + jnp.sum(jnp.where(valid, blk, 0.0))
-        if self.ewald is not None:   # mesh, self and intramolecular-exclusion terms (whole molecules)
+        if self.ewald is not None and not self.mm_off:   # mesh, self and intramolecular-exclusion terms (whole molecules)
             e_el = e_el + self.p3m.recip(pos, q) + self.p3m.self_energy(q) + self.p3m.exclusion(pos, q, self._excl_i, self._excl_j)
         e_vdw = e_vdw * KCALMOL2EV
         e_el = e_el * KCALMOL2EV

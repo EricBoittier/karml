@@ -1013,6 +1013,9 @@ def main(argv: list[str] | None = None) -> int:
     apply_xla_cuda_timer_log_filter()
     p = build_parser()
     args = p.parse_args(argv)
+    from karml.cli.run.jaxmd_runner import resolve_molpair_ml_only
+
+    resolve_molpair_ml_only(args)
     from karml.cli.run.md_config import normalize_hybrid_assembly_flags
 
     normalize_hybrid_assembly_flags(args)
@@ -2261,6 +2264,7 @@ def main(argv: list[str] | None = None) -> int:
         ),
         # None = not given: the runner uses the fast path when the run is eligible (NVT/NVE).
         molpair_mm=getattr(args, "molpair_mm", None),
+        molpair_ml_only=bool(getattr(args, "molpair_ml_only", False)),
         molpair_skin=float(getattr(args, "molpair_skin", 1.0)),
         molpair_cap_margin=float(getattr(args, "molpair_cap_margin", 1.15)),
         jaxmd_block_steps=int(getattr(args, "jaxmd_block_steps", 0) or 0),
