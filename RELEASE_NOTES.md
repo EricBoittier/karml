@@ -1,23 +1,34 @@
-# karml 0.3.0a1
+# karml 0.3.0a2
 
-A pre-release that adds residues for molecules CGenFF does not have. See `CHANGELOG.md` for the full history.
+A pre-release that makes hybrid ML/MM molecular dynamics fast without extra flags. See `CHANGELOG.md` for the full history.
 
 ## Highlights
-- `karml make-res --smiles '<SMILES>' --name NAME [--out DIR] [--build]`: writes a CHARMM topology, the bonded parameters CGenFF lacks, a start
-  geometry and a report for a molecule given as SMILES. Atom types come from a rule-based typer, charges from a lookup among CGenFF residues, and
-  missing parameters are copied from the closest existing ones with a penalty. `--build` builds and minimises the residue through PyCHARMM.
-  Needs RDKit (`pip install 'karml[custom-residue]'`).
-- `karml make-res --res NAME` reads `KARML_CGENFF_EXTRA_RTF` / `KARML_CGENFF_EXTRA_PRM`, so a residue made this way can be built by name.
-- A worked example for LSD: `docs/examples/own-residue-and-pair-potential.md` and `examples/lsd_dimer/`.
+- **Fast path by default.** `karml md-system --backend jaxmd` uses the molecule-pair MM path for periodic NVT and NVE runs without
+  `--jaxmd-molpair-mm`. A run that is not eligible prints the reason and keeps the atom-pair lists. `--no-jaxmd-molpair-mm` opts out;
+  `--jaxmd-molpair-mm` makes an ineligible run an error and is still needed for NpT.
+- **ML dimers in chunks of 256 rows by default** (`KARML_ML_DENSE_CHUNK=0` restores the single call).
+- **`vesin` is a core dependency** (`vesin>=0.6.1`). Without it the MM pair list was built by a pure-Python loop, with nothing in the log.
+  That fallback now warns at every system size.
+- **vesin 0.7 is supported.** It returns half-list rows with `i > j`; the CPU pair-list builders dropped those pairs. With vesin 0.7 and an
+  earlier karml, MM pair lists built on the CPU are incomplete: upgrade, or stay on vesin 0.6.
+- JAX-MD runs are no longer left on one CPU core by MPI start-up in `libcharmm`.
+
+Speed of one test system (500 NH3, 2,000 atoms, 128-feature 3-iteration PhysNet, RTX 4060 Ti, NVT, 0.5 fs):
+
+| Setup | ns/day |
+|---|---|
+| 0.3.0a1 without vesin | 0.04 |
+| 0.3.0a1 with vesin (atom-pair lists) | 0.81 |
+| 0.3.0a2, molecule-pair path | 1.5 |
+| 0.3.0a2, molecule-pair path and chunked dimers (the default) | 3.7 |
 
 ## Why this is a pre-release
-- The residues are assigned **by analogy** and are not output of the CGenFF program: validate types, charges and the copied parameters against
-  the CGenFF program and QM before production use. The command prints this on every run and writes it into `report.json`.
-- Re-typing CGenFF's own 940 residues from their connectivity gives 803 exactly, 54 with at least one different atom type and 83 that the rules
-  do not cover. Supported elements: H, C, N, O, S, P, F, Cl, Br, I.
-- `make-box` and `md-system` were not run with a residue made by `--smiles` for this release.
+- The speed numbers are from one system, one model and one card. The chunk size of 256 was not timed on other GPUs or models.
+- The default covers NVT and NVE. NpT keeps the atom-pair path unless `--jaxmd-molpair-mm` is given.
+- `--ml-dimer-cap-auto` is not a default: its cap is static, and a start whose density rises stops with `SparseDimerCapOverflow`.
+- `vesin` 0.7 is used only where the `metatomic` extra is not installed (`metatomic-ase` requires `vesin<0.7`).
 
-Everything else is as in 0.2.0.
+Everything else is as in 0.3.0a1.
 
 ## Licences
 karml's own code is MIT (`LICENSE`), except `karml/vpt2/algebra.py`, which is derived from pyVPT2 (BSD-3-Clause; licence text shipped with the

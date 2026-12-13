@@ -10,6 +10,8 @@ and versioning process.
 
 ## [Unreleased]
 
+## [0.3.0a2] - 2026-12-13
+
 ### Changed
 
 - **Fast hybrid MD is the default.** `karml md-system --backend jaxmd` uses the molecule-pair MM path
@@ -601,7 +603,8 @@ than listing every prior commit.
   and CI-only (`tests/charmm_mpi/`) testing rather than by the default unit
   suite.
 
-[Unreleased]: https://github.com/EricBoittier/karml/compare/v0.3.0a1...HEAD
+[Unreleased]: https://github.com/EricBoittier/karml/compare/v0.3.0a2...HEAD
+[0.3.0a2]: https://github.com/EricBoittier/karml/compare/v0.3.0a1...v0.3.0a2
 [0.3.0a1]: https://github.com/EricBoittier/karml/compare/v0.2.0...v0.3.0a1
 [0.2.0]: https://github.com/EricBoittier/karml/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/EricBoittier/karml/releases/tag/v0.1.0
