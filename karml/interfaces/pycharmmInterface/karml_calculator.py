@@ -2060,10 +2060,14 @@ def setup_calculator(
             _dense_physnet = make_dense_apply(MODEL, params)
     setup_rows.append(("ml_kernel", (os.environ.get("KARML_ML_KERNEL") or "dense") if _dense_physnet is not None else "e3x"))
 
-    # Dense dimer rows in chunks. KARML_ML_DENSE_CHUNK: "auto" (default) chunks
-    # only when one (B, n, n, F) pair tensor would exceed 2.5 GiB (30-38 A water and
-    # methanol boxes, 1-2 GiB, keep the single call), at --ml-batch-size or a 0.25 GiB tensor;
-    # an int forces that chunk size; 0 never chunks.
+    # Dense dimer rows in chunks. KARML_ML_DENSE_CHUNK: "auto" (default) uses chunks of
+    # 256 rows from 1024 rows up, and, when one (B, n, n, F) pair tensor would exceed 2.5 GiB,
+    # --ml-batch-size or a 0.25 GiB tensor if that is smaller; an int forces that chunk size;
+    # 0 never chunks (one call for all rows, the default before 0.3.0a2).
+    # Why 256: the cost per row grows with the batch (2.7 us at 256 rows, 3.5 at 1000, 4.9 at
+    # 5314: 128 features, 3 iterations, 8 atoms, RTX 4060 Ti) and chunks that hold only padding
+    # are skipped, so 5314 cap rows with 3400 active went from 28.5 to 11.6 ms per MD step.
+    _DENSE_CHUNK_ROWS, _DENSE_CHUNK_FROM = 256, 1024
     _dense_chunk_env = (os.environ.get("KARML_ML_DENSE_CHUNK") or "auto").strip().lower()
     # Channels per pair entry: features x (max_degree + 1)^2 (max_degree 1 -> 4x).
     _dense_feat = int(getattr(MODEL, "features", 128) or 128) * (int(getattr(MODEL, "max_degree", 0) or 0) + 1) ** 2
@@ -2076,7 +2080,7 @@ def setup_calculator(
             return c if n_rows > c else 0
         per_row = max_atoms * max_atoms * _dense_feat * 4
         if n_rows * per_row <= 2.5 * 2**30:
-            return 0
+            return _DENSE_CHUNK_ROWS if n_rows >= _DENSE_CHUNK_FROM else 0
         c = int(ml_batch_size) if ml_batch_size else max(64, int(2**28 // per_row))
         return c if n_rows > c else 0
     _ml_chunk_layout = _resolve_ml_chunk_layout(

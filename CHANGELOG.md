@@ -18,9 +18,13 @@ and versioning process.
   a non-fixed charge mode, PME electrostatics) prints the reason and keeps the atom-pair lists.
   `--no-jaxmd-molpair-mm` selects the atom-pair path; `--jaxmd-molpair-mm` makes an ineligible run an error and
   is still needed for NpT. The two paths give the same energies and forces (500 NH3, 25.8 A box: total energy
-  equal to 0.5 meV, force statistics identical); on an RTX 4060 Ti that box runs at 1.26 ns/day instead of 0.81.
+  equal to 0.5 meV, force statistics identical); on an RTX 4060 Ti that box runs at 1.5 ns/day instead of 0.81.
   `--ml-dimer-cap-auto` stays off by default: its cap is static, and a start whose density rises stops with
   `SparseDimerCapOverflow` (seen at 0.7 ps from a crystal start with margin 1.15).
+- **ML dimers are evaluated in chunks of 256 rows by default** (from 1,024 dimer slots up; `KARML_ML_DENSE_CHUNK=0`
+  restores the single call, an integer sets another size). The cost per row grows with the batch and chunks that
+  hold only padding are skipped: 500 NH3 with a 128-feature, 3-iteration PhysNet went from 28.5 to 11.6 ms per
+  step (1.5 to 3.7 ns/day, RTX 4060 Ti) with the same energies. Measured on that one model and card.
 - **`vesin` is a core dependency** (`vesin>=0.6.1`; it was only in the `nl-validation`, `md-cpu` and `nl-gpu`
   extras). The newest vesin (0.7) is used unless the `metatomic` extra is installed: `metatomic-ase` requires
   `vesin<0.7`, so a higher floor would make that extra uninstallable.
