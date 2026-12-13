@@ -57,7 +57,7 @@ def _auto_metatomic_device() -> str:
     """Device when neither ``device=`` nor ``KARML_METATOMIC_DEVICE`` is given: CUDA if torch can use it.
 
     The choice is printed once per process. Before 0.3.0a3 the default was the CPU with no message,
-    also on a machine with a free GPU (PET-MAD M, 1,024 atoms: 7 s per call instead of 0.6 s).
+    also on a machine with a free GPU (PET-MAD M, 1,024 atoms: 12 s per call on 10 CPU threads instead of 0.6 s on an RTX 4060 Ti).
     """
     name, why = DEFAULT_METATOMIC_DEVICE, "torch is not installed"
     try:
