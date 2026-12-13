@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from unittest import mock
 
 import numpy as np
@@ -92,6 +91,8 @@ def test_build_molecular_crystal_random_mock(tmp_path, monkeypatch):
         build_molecular_crystal_random,
     )
 
+    seen: list[int] = []
+
     class FakePyxtal:
         valid = True
         formula = "C2H2"
@@ -100,8 +101,11 @@ def test_build_molecular_crystal_random_mock(tmp_path, monkeypatch):
         def __init__(self, molecular=True):
             self.molecular = molecular
 
-        def from_random(self, dim, spg, mols, zs, factor, seed):
+        def from_random(self, dim, spg, mols, zs, factor, *, seed, random_state):
+            # Keyword only: a seed passed sixth positionally lands in ``thickness``.
             assert dim == 3 and spg == 14 and mols == ["x.xyz"] and zs == [2]
+            assert isinstance(random_state, int) and seed == random_state
+            seen.append(random_state)
 
         def to_ase(self, resort=True, center_only=False):
             return Atoms(
@@ -126,6 +130,66 @@ def test_build_molecular_crystal_random_mock(tmp_path, monkeypatch):
     assert result.attempts == 1
     assert len(result.atoms) == 2
     assert result.atoms.pbc.all()
+    build_molecular_crystal_random(req)
+    assert len(seen) == 2 and seen[0] == seen[1]
+
+
+_AMMONIA_XYZ = """4
+ammonia
+N   0.0000   0.0000   0.1173
+H   0.0000   0.9377  -0.2737
+H   0.8121  -0.4689  -0.2737
+H  -0.8121  -0.4689  -0.2737
+"""
+
+
+def test_build_molecular_crystal_random_seed_is_deterministic(tmp_path):
+    pytest.importorskip("pyxtal")
+    from karml.interfaces.pyxtal_placement import (
+        MolecularCrystalBuildRequest,
+        build_molecular_crystal_random,
+    )
+
+    xyz = tmp_path / "nh3.xyz"
+    xyz.write_text(_AMMONIA_XYZ)
+
+    def build(seed):
+        req = MolecularCrystalBuildRequest(
+            molecules=[str(xyz)], stoichiometry=[4], space_group=198, seed=seed, resort=False
+        )
+        atoms = build_molecular_crystal_random(req).atoms
+        return atoms.get_positions(), atoms.cell.array
+
+    pos_a, cell_a = build(1)
+    pos_b, cell_b = build(1)
+    pos_c, _ = build(2)
+    assert np.array_equal(pos_a, pos_b)
+    assert np.array_equal(cell_a, cell_b)
+    assert not np.allclose(pos_a, pos_c, atol=1e-3)
+
+
+def test_write_ase_structure_accepts_pdb_format_name(tmp_path):
+    from ase import Atoms
+    from ase.io import read
+
+    from karml.interfaces.pyxtal_placement import write_ase_structure
+
+    atoms = Atoms("OH2", positions=[[0, 0, 0], [0.96, 0, 0], [-0.24, 0.93, 0]], cell=[8, 8, 8], pbc=True)
+    out = write_ase_structure(atoms, tmp_path / "w.pdb", format="pdb")
+    back = read(out)
+    assert back.get_chemical_symbols() == ["O", "H", "H"]
+    assert np.allclose(back.cell.lengths(), 8.0)
+
+
+def test_unwrap_traj_writes_pdb(tmp_path):
+    from ase import Atoms
+
+    from karml.cli.misc.unwrap_traj import _infer_format, _write_frames
+
+    out = tmp_path / "t.pdb"
+    frames = iter([Atoms("He", positions=[[0, 0, 0]], cell=[5, 5, 5], pbc=True)])
+    assert _write_frames(out, frames, _infer_format(out, None), fast=False) == 1
+    assert "HETATM" in out.read_text() or "ATOM" in out.read_text()
 
 
 def test_atoms_to_reference_npz(tmp_path):

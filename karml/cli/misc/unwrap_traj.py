@@ -535,6 +535,8 @@ def _write_frames(output: Path, frames: Iterator[Any], fmt: str, fast: bool) -> 
         finally:
             traj.close()
     else:
+        if fmt == "pdb":
+            fmt = "proteindatabank"  # ASE knows "pdb" as an extension only
         for atoms in frames:
             write(str(output), atoms, format=fmt, append=n_frames > 0)
             n_frames += 1

@@ -115,7 +115,11 @@ def build_molecular_crystal_random(
                 list(request.molecules),
                 [int(z) for z in request.stoichiometry],
                 float(request.factor),
-                trial_seed,
+                # By keyword: the sixth positional parameter of from_random is
+                # ``thickness``. ``random_state`` seeds the placement generator;
+                # ``seed`` only reaches RDKit conformer generation.
+                seed=trial_seed,
+                random_state=trial_seed,
             )
         except Exception as exc:
             last_error = exc
@@ -177,8 +181,15 @@ def write_ase_structure(
     *,
     format: str | None = None,
 ) -> Path:
-    """Write ``atoms`` using ASE I/O."""
+    """Write ``atoms`` using ASE I/O.
+
+    ``format="pdb"`` is accepted and passed to ASE as ``"proteindatabank"``:
+    ASE knows ``pdb`` as a file extension only, not as a format name.
+    """
     from ase.io import write
+
+    if format is not None and str(format).lower() == "pdb":
+        format = "proteindatabank"
 
     out = Path(path).expanduser().resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
