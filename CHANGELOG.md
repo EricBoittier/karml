@@ -17,6 +17,12 @@ and versioning process.
   step against 6.67 on the host-list path and 6.5 for the hybrid. Not with `KARML_MM_EWALD`, `KARML_GLOBAL_LAMBDA`,
   `KARML_ML_SOLUTE` or `KARML_ALCH`.
 
+### Fixed
+- **`karml build-crystal -o x.pdb` no longer stops with `UnknownFileTypeError: pdb`.** ASE calls the format
+  `proteindatabank`; `pdb` is only its file extension. `karml unwrap-traj -o x.pdb` had the same error.
+- **`karml build-crystal --seed N` is now reproducible.** The seed was passed to PyXtal in the position of `thickness`
+  and never reached its random generator, so each run placed and oriented the molecules differently.
+
 ## [0.3.0a3] - 2026-12-13
 
 ### Fixed
