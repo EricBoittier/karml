@@ -572,14 +572,21 @@ def write_crystal_charmm_topology(
 
     res_seq = _residue_sequence_from_pdb(str(pdb_path))
     _names, _resnames, _resids, pdb_xyz = _parse_pdb_atoms_whitespace(str(pdb_path))
+    _counts: dict[str, int] = {}
+    for _r in res_seq:
+        _counts[_r] = _counts.get(_r, 0) + 1
     print(
-        f"write_crystal_charmm_topology: sequence_string {' '.join(res_seq)} "
-        f"({len(pdb_xyz)} atoms) from {pdb_path}",
+        "write_crystal_charmm_topology: sequence "
+        + " ".join(f"{k}:{v}" for k, v in _counts.items())
+        + f" ({len(res_seq)} residues, {len(pdb_xyz)} atoms) from {pdb_path}",
         flush=True,
     )
     read_cgenff_toppar()
     with charmm_relaxed_bomlev():
-        read.sequence_string(" ".join(res_seq))
+        # one call keeps only the first ~1000 residues (see charmm_sequence)
+        from karml.interfaces.pycharmmInterface.charmm_sequence import read_sequence_chunked
+
+        read_sequence_chunked(read, res_seq)
         status = generate.new_segment(
             seg_name="SYS",
             first_patch="NONE",

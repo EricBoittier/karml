@@ -516,7 +516,9 @@ def build_tip3_water_box(
     )
     water_coords = np.vstack([site + (tip3 - tip3_com) for site in oxygen_sites])
 
-    read.sequence_string(" ".join(["TIP3"] * n_waters))
+    from karml.interfaces.pycharmmInterface.charmm_sequence import read_sequence_chunked
+
+    read_sequence_chunked(read, ["TIP3"] * n_waters)
     generate.new_segment(seg_name="SOLV", setup_ic=False)
     coor.set_positions(pd.DataFrame(water_coords, columns=["x", "y", "z"]))
 
